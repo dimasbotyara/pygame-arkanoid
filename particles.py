@@ -97,11 +97,22 @@ class FloatingText:
 
 
 class ParticleManager:
-    def __init__(self):
+    def __init__(self, quality="HIGH"):
         self.particles = []
         self.floating_texts = []
         self.shake_amount = 0.0
         self.shake_decay = 0.88
+        self.quality = quality
+
+    def set_quality(self, quality):
+        self.quality = quality
+
+    def _get_quality_mult(self):
+        if self.quality == "LOW":
+            return 0.35
+        elif self.quality == "MEDIUM":
+            return 0.65
+        return 1.0
 
     def add_screen_shake(self, amount):
         """Add screenshake intensity."""
@@ -117,8 +128,9 @@ class ParticleManager:
 
     def create_explosion(self, x, y, color, count=35):
         """Create explosive brick destruction particles."""
+        actual_count = int(count * self._get_quality_mult())
         self.particles.append(Particle(x, y, color, size=25, lifetime=20, p_type="ring"))
-        for _ in range(count):
+        for _ in range(actual_count):
             speed = random.uniform(2.5, 9.0)
             angle = random.uniform(0, math.pi * 2)
             vx = math.cos(angle) * speed
@@ -129,7 +141,8 @@ class ParticleManager:
 
     def create_sparks(self, x, y, color, count=12, speed_mult=1.0):
         """Create sparks for ball/paddle impacts."""
-        for _ in range(count):
+        actual_count = int(count * self._get_quality_mult())
+        for _ in range(actual_count):
             speed = random.uniform(1.5, 6.0) * speed_mult
             angle = random.uniform(0, math.pi * 2)
             vx = math.cos(angle) * speed
