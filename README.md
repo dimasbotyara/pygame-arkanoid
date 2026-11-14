@@ -1,95 +1,107 @@
-# 🕹️ Cyberpunk Arkanoid
+# 🧱 Arkanoid Deluxe
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Pygame CE](https://img.shields.io/badge/pygame--ce-2.5+-green.svg)](https://pyga.me/)
+[![Pygame CE](https://img.shields.io/badge/python--ce%20| pygame-2.5+-green.svg)](https://pyga.me/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A modern, high-tech **Arkanoid / Breakout** arcade game featuring vibrant cyberpunk neon aesthetics, dynamic physics (curve deflection, momentum, spin), procedural audio wave synthesis, 8 vector-styled power-ups, 7 brick types, interactive bilingual settings, and automatic configuration saving.
+A refined take on the arcade classic — built with **Python + pygame**. Fully
+self-contained: all graphics and sounds are generated procedurally at runtime,
+no external assets needed.
 
 ---
 
 ## 🌟 Key Features
 
-### 🎨 Visual Effects & Cyberpunk Aesthetics
-- **Neon Color Palette**: Saturated Cyberpunk tones (Cyan, Magenta, Gold, Neon Red, Green).
-- **Particle System Engine**:
-  - Motion trail particles following energy balls.
-  - Debris and shockwave explosion rings upon brick destruction.
-  - Metallic sparks on wall and paddle impacts.
-- **Dynamic Screen Shake**: Screen rumble on heavy TNT block explosions.
-- **Vector-Graphic Power-Up Icons**: Custom rendered procedural icons for all 8 powerups instead of basic letters!
-- **Floating Score Popups**: Animated point popups with combo multipliers (+100, COMBO x3!).
+### 🎨 Matte Visual Style (no neon)
+- Soft dark palette with warm muted accents, gradient background, subtle
+  vignette and drifting ambient dust.
+- Pre-rendered brick sprites: bevel highlights, drop shadows, crack stages,
+  brushed steel with rivets, translucent glass with shine strokes,
+  hazard-striped TNT blocks, motion-chevron movers, mystery crates.
+- Cheap-but-pretty particles (color-fade to background), gentle screen shake.
 
-### ⚽ Advanced Physics & Ball Mechanics
-- **Curved Paddle Surface Model**: Bounce deflection angle scales smoothly based on impact distance from paddle center.
-- **Momentum & Spin Transfer**: Moving paddle imparts horizontal momentum and spin to the ball.
-- **Multi-Ball Engine**: Real-time handling of multiple concurrent balls.
+### ⚽ Solid Ball Physics
+- Deflection by impact position + paddle momentum transfer.
+- **Anti-stuck guarantees**: trajectories can never go (near-)horizontal, the
+  ball is always pushed out of geometry, aim guide while stuck, auto-launch
+  after ~4 s.
+- Multi-ball (up to 12), fireball mode with ember trail.
 
-### 🧱 7 Unique Brick Types
-1. **Standard Bricks** — Glowing neon bricks (1 hit).
-2. **Hard / Reinforced** — Heavy bricks with dynamic crack lines (2-3 hits).
-3. **Unbreakable Steel** — Armored blocks with metallic rivets.
-4. **TNT Explosive** — Explosive blocks triggering 3x3 chain detonations!
-5. **Glass Bricks** — Translucent crystal blocks shattering into glass debris.
-6. **Moving Bricks** — Horizontally oscillating obstacle bricks.
-7. **Gold Spawner** — Guarantees a high-tier power-up drop.
+### 🧱 10 Brick Types & 8 Levels
+1. **Standard** (blue / rose / green / amber) — 1 hit.
+2. **Hard** — 2 hits with visible cracks.
+3. **Glass** — translucent, shatters with a chime.
+4. **Explosive (TNT)** — chain detonation of neighbours.
+5. **Unbreakable** — brushed steel.
+6. **Moving** — oscillating, clearance-safe by construction.
+7. **Spawner** — always drops a good capsule.
+- 8 handcrafted levels with localized names + endless procedural generator
+  (guaranteed completable).
 
-### 🛡️ 8 Vector Power-Up Upgrades
-- 🛡️ **Wide Paddle**: Expands paddle length by 50%.
-- ⚡ **Laser Guns**: Equips dual laser cannons on paddle tips (`SPACE` / `LKM` to shoot).
-- 🔮 **Multi-Ball (3x)**: Splits balls into 3 active energy spheres.
-- 🔥 **Fireball**: Flame energy ball penetrating standard bricks without bouncing back.
-- 🧲 **Sticky Magnet**: Catches the ball on impact for controlled launches.
-- 🌌 **Bottom Shield**: Deploys a bottom forcefield net saving falling balls.
-- ⏳ **Slow Motion**: Temporarily slows down ball speed.
-- 💖 **Extra Life**: Awards +1 extra life.
+### 🎁 10 Power-Ups
+Wide paddle, laser guns, multi-ball, fireball, sticky magnet, energy shield
+(2 hits), slow motion, extra life — plus two risky red capsules:
+**narrow paddle** and **speed-up**. Weighted drop chances.
 
-### ⚙️ Bilingual Menu & Settings Persistence
-- **Languages**: Full **English** and **Русский** localization support.
-- **Settings Saved Automatically**: Language, Control mode, Sound FX toggle, Particle FX quality, and High Score persist across sessions in `config.json`.
+### 🖱️ Full Mouse & Keyboard UI
+- Main menu, pause, settings and end screens are fully clickable with hover
+  states; also keyboard-navigable.
+- HUD: score, high score, level, combo chip, lives as mini paddles,
+  active-effect timers.
+- Ball-fall warning markers, wall-bounce flashes, level intro cards,
+  perfect-clear bonus, stats on end screens.
 
-### 🔊 Procedural Audio Synthesizer
-Synthesizes all audio effects (laser shots, metal bounce, brick chimes, TNT explosions, powerup pickups, victory fanfare) dynamically in memory with zero external sound files required!
+### 🔊 Procedural Audio
+- All SFX synthesized at runtime with slight pitch variation per play.
+- Soft ambient music loop (Am–F–C–G pad), separate music toggle.
+- Master volume setting.
 
----
-
-## 🎮 Controls
-
-| Action | Mouse Mode | Keyboard Mode |
-| :--- | :--- | :--- |
-| **Move Paddle** | Move Mouse Cursor | `A` / `D` or `←` / `→` |
-| **Launch Ball / Shoot Lasers** | Left Mouse Click | `SPACE` |
-| **Toggle Control Mode** | `TAB` / `C` | `TAB` / `C` |
-| **Pause Game** | `ESC` | `ESC` |
-| **Open Settings** | `S` (on Main Menu) | `S` (on Main Menu) |
+### 💾 Persistent Settings
+Language (EN/RU), control mode, sound FX, music, volume, particle quality,
+screen shake, high score — stored in `config.json` and validated on load.
 
 ---
 
-## 🚀 How to Run
+## 🚀 Running
 
-### 🐧 Linux & macOS
 ```bash
-./run.sh
-```
-
-### 🪟 Windows
-Double-click `run.bat` or run in PowerShell:
-```powershell
-.\run.ps1
-```
-
-### 🐍 Or manually via Python
-```bash
-# 1. Create virtual environment & install dependencies
-python3 -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-pip install pygame-ce
-
-# 2. Run game
+pip install pygame
 python main.py
 ```
 
----
+On Windows you can also use `run.bat` / `run.ps1`.
 
-## 📄 License
-This project is licensed under the [MIT License](LICENSE).
+## 🎮 Controls
+
+| Action                     | Input                                   |
+|----------------------------|-----------------------------------------|
+| Move paddle                | Mouse **or** A/D, ←/→                   |
+| Launch ball / shoot lasers | Space / Left click                      |
+| Switch control mode        | Tab / C                                 |
+| Pause                      | Esc                                     |
+| Menu navigation            | Mouse, arrows/WASD + Enter              |
+| Settings                   | S (from menu) or Settings button        |
+
+## 📁 Project structure
+
+```
+main.py            entry point & window icon
+game.py            state machine, menus, HUD, gameplay logic
+levels.py          8 handcrafted layouts + procedural generator
+brick.py           brick types & pre-rendered sprite cache
+ball.py            physics, collisions, anti-stuck guarantees
+paddle.py          controls, lasers, power-up states
+powerup.py         capsules, vector icons, drop weighting
+particles.py       particles, floating text, screen shake
+sound_effects.py   procedural SFX & ambient music
+config.py          persistent settings + EN/RU localization
+ui.py              cached text, panels, buttons
+settings.py        palette, layout & tuning constants
+fonts/             bundled DejaVu Sans (+ license) — game looks
+                   identical everywhere; falls back to system fonts
+                   if the folder is missing
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

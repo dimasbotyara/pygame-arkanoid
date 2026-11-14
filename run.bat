@@ -1,8 +1,8 @@
 @echo off
-title Cyberpunk Arkanoid
+title Arkanoid Deluxe
 cd /d "%~dp0"
 
-echo Launching Cyberpunk Arkanoid...
+echo Launching Arkanoid Deluxe...
 if exist ".venv\Scripts\python.exe" (
     .venv\Scripts\python.exe main.py
 ) else (

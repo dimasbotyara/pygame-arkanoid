@@ -2,7 +2,9 @@
     "language": "ru",
     "control_mode": 1,
     "sound_enabled": false,
-    "sound_volume": 0.6,
+    "music_enabled": true,
+    "volume": 0.7,
     "particle_quality": "MEDIUM",
+    "screen_shake": true,
     "high_score": 0
 }

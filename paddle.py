@@ -1,190 +1,208 @@
 """
-Paddle Class handling control, smooth physics, laser cannons & powerup states
+Paddle Class for Arkanoid Deluxe: smooth mouse/keyboard control, laser cannons,
+power-up states with visible timers, and a pre-rendered matte sprite.
 """
 import math
 import random
 import pygame
-from settings import *
-from particles import Particle
+from settings import (
+    PADDLE_WIDTH_DEFAULT, PADDLE_HEIGHT, PADDLE_Y, SCREEN_WIDTH,
+    PADDLE_SPEED, PADDLE_ACCEL, PADDLE_FRICTION,
+    LASER_SPEED, LASER_COOLDOWN, POWERUP_DURATION, POWERUP_TYPES,
+    ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_TEAL,
+    PLAY_LEFT, PLAY_RIGHT, HUD_HEIGHT,
+)
+from ui import lighten, darken
+from particles import ParticleManager  # noqa: F401 (type hint only)
+
+# ---------------------------------------------------------------------------
+# Paddle sprite cache: (width_bucket, accent) -> Surface
+# ---------------------------------------------------------------------------
+_paddle_sprites = {}
+
+
+def _get_paddle_sprite(width, accent):
+    bucket = int(width) // 2 * 2
+    key = (bucket, accent)
+    sprite = _paddle_sprites.get(key)
+    if sprite is None:
+        canvas = pygame.Surface((bucket + 10, PADDLE_HEIGHT + 12), pygame.SRCALPHA)
+        # Soft baked shadow
+        pygame.draw.rect(canvas, (0, 0, 0, 60), (7, 8, bucket, PADDLE_HEIGHT), border_radius=8)
+        body = pygame.Rect(5, 4, bucket, PADDLE_HEIGHT)
+        # Matte body with darker core and accent frame
+        pygame.draw.rect(canvas, (44, 48, 62), body, border_radius=8)
+        pygame.draw.rect(canvas, darken((44, 48, 62), 0.35), body, border_radius=8)
+        pygame.draw.rect(canvas, accent, body, width=2, border_radius=8)
+        # Accent strip in the middle
+        strip_w = max(20, int(bucket * 0.5))
+        strip = pygame.Rect(body.centerx - strip_w // 2, body.y + 5, strip_w, 4)
+        pygame.draw.rect(canvas, accent, strip, border_radius=2)
+        pygame.draw.rect(canvas, (*lighten(accent, 0.3),), (strip.x, strip.y, strip.w, 2), border_radius=2)
+        # Rounded end caps highlight
+        for cap_x in (body.x + 3, body.right - 5):
+            pygame.draw.rect(canvas, (*lighten(accent, 0.25), 180),
+                             (cap_x, body.y + 3, 2, PADDLE_HEIGHT - 6), border_radius=1)
+        _paddle_sprites[key] = sprite = canvas
+    return sprite
+
 
 class LaserBeam:
     def __init__(self, x, y):
         self.x = x
-        self.y = y
+        self.y = float(y)
         self.width = 4
-        self.height = 14
-        self.rect = pygame.Rect(x - 2, y, self.width, self.height)
+        self.height = 12
+        self.rect = pygame.Rect(int(x) - 2, int(y), self.width, self.height)
         self.speed = LASER_SPEED
 
     def update(self):
         self.y -= self.speed
         self.rect.y = int(self.y)
-        return self.y > -20
+        return self.y > HUD_HEIGHT - 20
 
     def draw(self, surface, offset_x=0, offset_y=0):
-        draw_rect = pygame.Rect(self.rect.x + offset_x, self.rect.y + offset_y, self.width, self.height)
-        pygame.draw.rect(surface, COLOR_RED, draw_rect, border_radius=2)
-        # Laser core glow
-        pygame.draw.line(surface, COLOR_WHITE, (draw_rect.centerx, draw_rect.top), (draw_rect.centerx, draw_rect.bottom), 2)
+        draw_rect = pygame.Rect(self.rect.x + int(offset_x), self.rect.y + int(offset_y),
+                                self.width, self.height)
+        pygame.draw.rect(surface, (200, 92, 84), draw_rect, border_radius=2)
+        pygame.draw.rect(surface, (246, 226, 210), (draw_rect.x + 1, draw_rect.y, 2, draw_rect.h),
+                         border_radius=1)
 
 
 class Paddle:
     def __init__(self):
-        self.width = PADDLE_WIDTH_DEFAULT
-        self.target_width = PADDLE_WIDTH_DEFAULT
+        self.width = float(PADDLE_WIDTH_DEFAULT)
+        self.target_width = float(PADDLE_WIDTH_DEFAULT)
         self.height = PADDLE_HEIGHT
         self.x = (SCREEN_WIDTH - self.width) / 2.0
         self.y = PADDLE_Y
         self.vx = 0.0
-        self.rect = pygame.Rect(int(self.x), int(self.y), self.width, self.height)
+        self.rect = pygame.Rect(int(self.x), int(self.y), int(self.width), self.height)
 
-        # Powerup active durations (in frames)
+        # Active power-up timers (frames remaining)
         self.powerups = {
             "ENLARGE": 0,
             "LASER": 0,
             "MAGNET": 0,
+            "SHRINK": 0,
         }
         self.laser_cooldown = 0
         self.lasers = []
 
-        # Graphics animation
-        self.tilt = 0.0
+    # ------------------------------------------------------------------
+    # Power-up handling
+    # ------------------------------------------------------------------
+    def set_powerup(self, code, duration=POWERUP_DURATION):
+        if code in self.powerups:
+            self.powerups[code] = duration
 
-    def set_enlarged(self, duration=POWERUP_DURATION):
-        self.powerups["ENLARGE"] = duration
+    def has_powerup(self, code):
+        return self.powerups.get(code, 0) > 0
 
-    def set_laser(self, duration=POWERUP_DURATION):
-        self.powerups["LASER"] = duration
+    def active_powerups(self):
+        return [(code, timer) for code, timer in self.powerups.items() if timer > 0]
 
-    def set_magnet(self, duration=POWERUP_DURATION):
-        self.powerups["MAGNET"] = duration
+    def accent_color(self):
+        """Current accent depends on the strongest active effect."""
+        if self.has_powerup("LASER"):
+            return ACCENT_RED
+        if self.has_powerup("SHRINK"):
+            return ACCENT_RED
+        if self.has_powerup("MAGNET"):
+            return ACCENT_TEAL
+        if self.has_powerup("ENLARGE"):
+            return ACCENT_GREEN
+        return ACCENT_BLUE
 
+    # ------------------------------------------------------------------
+    # Lasers
+    # ------------------------------------------------------------------
     def shoot_lasers(self, particle_manager=None, sound_manager=None):
-        """Shoot dual lasers if LASER powerup is active and cooldown ready."""
-        if self.powerups["LASER"] > 0 and self.laser_cooldown <= 0:
-            self.lasers.append(LaserBeam(self.rect.left + 8, self.rect.top))
-            self.lasers.append(LaserBeam(self.rect.right - 8, self.rect.top))
+        if self.has_powerup("LASER") and self.laser_cooldown <= 0:
+            self.lasers.append(LaserBeam(self.rect.left + 9, self.rect.top - 4))
+            self.lasers.append(LaserBeam(self.rect.right - 9, self.rect.top - 4))
             self.laser_cooldown = LASER_COOLDOWN
-
             if sound_manager:
                 sound_manager.play('laser')
             if particle_manager:
-                particle_manager.create_sparks(self.rect.left + 8, self.rect.top, COLOR_RED, count=4)
-                particle_manager.create_sparks(self.rect.right - 8, self.rect.top, COLOR_RED, count=4)
+                particle_manager.create_sparks(self.rect.left + 9, self.rect.top - 2, (210, 110, 100), count=4)
+                particle_manager.create_sparks(self.rect.right - 9, self.rect.top - 2, (210, 110, 100), count=4)
 
+    def update_lasers(self):
+        self.lasers = [laser for laser in self.lasers if laser.update()]
+
+    # ------------------------------------------------------------------
+    # Update
+    # ------------------------------------------------------------------
     def update(self, control_mode, mouse_pos=None, keys_pressed=None, particle_manager=None):
-        """Update paddle position based on mouse or keyboard controls."""
-        # 1. Update power-up durations & width smoothing
-        for k in self.powerups:
-            if self.powerups[k] > 0:
-                self.powerups[k] -= 1
+        # 1) Power-up timers & target width
+        for code in self.powerups:
+            if self.powerups[code] > 0:
+                self.powerups[code] -= 1
 
-        if self.powerups["ENLARGE"] > 0:
-            self.target_width = int(PADDLE_WIDTH_DEFAULT * 1.5)
+        if self.has_powerup("SHRINK"):
+            self.target_width = PADDLE_WIDTH_DEFAULT * 0.62
+        elif self.has_powerup("ENLARGE"):
+            self.target_width = PADDLE_WIDTH_DEFAULT * 1.45
         else:
             self.target_width = PADDLE_WIDTH_DEFAULT
 
-        # Smooth width morphing
-        if self.width != self.target_width:
-            self.width += (self.target_width - self.width) * 0.15
-            if abs(self.width - self.target_width) < 1:
-                self.width = self.target_width
+        if abs(self.width - self.target_width) > 0.5:
+            self.width += (self.target_width - self.width) * 0.16
+        else:
+            self.width = self.target_width
 
-        # 2. Movement logic
-        prev_x = self.x
-        if control_mode == CONTROL_MOUSE and mouse_pos is not None:
+        # 2) Movement
+        if control_mode == 0 and mouse_pos is not None:  # CONTROL_MOUSE
             target_x = mouse_pos[0] - self.width / 2.0
             self.vx = (target_x - self.x) * 0.35
             self.x += self.vx
         else:
-            # Keyboard controls with acceleration & friction
             move_dir = 0
             if keys_pressed:
                 if keys_pressed[pygame.K_LEFT] or keys_pressed[pygame.K_a]:
                     move_dir -= 1
                 if keys_pressed[pygame.K_RIGHT] or keys_pressed[pygame.K_d]:
                     move_dir += 1
-
             if move_dir != 0:
                 self.vx += move_dir * PADDLE_ACCEL
                 self.vx = max(-PADDLE_SPEED, min(PADDLE_SPEED, self.vx))
             else:
                 self.vx *= PADDLE_FRICTION
-
             self.x += self.vx
 
-        # Clamp inside screen walls
-        if self.x < 15:
-            self.x = 15
+        # Clamp inside walls
+        if self.x < PLAY_LEFT + 2:
+            self.x = PLAY_LEFT + 2
             self.vx = 0
-        elif self.x + self.width > SCREEN_WIDTH - 15:
-            self.x = SCREEN_WIDTH - 15 - self.width
+        elif self.x + self.width > PLAY_RIGHT - 2:
+            self.x = PLAY_RIGHT - 2 - self.width
             self.vx = 0
 
         self.rect.x = int(self.x)
         self.rect.width = int(self.width)
 
-        # Tilt angle based on velocity
-        self.tilt = max(-6.0, min(6.0, self.vx * 0.6))
+        # Thruster dust when moving fast
+        if particle_manager and abs(self.vx) > 2.5 and random.random() < 0.5:
+            particle_manager.create_paddle_thrust(
+                self.rect.centerx - self.vx * 1.5, self.rect.bottom + 2, vx_dir=self.vx)
 
-        # Thruster particle effects when moving fast
-        if particle_manager and abs(self.vx) > 3.0 and random.random() < 0.6:
-            particle_manager.particles.append(Particle(
-                self.rect.centerx - self.vx * 2,
-                self.rect.bottom + 2,
-                COLOR_CYAN,
-                vx=random.uniform(-0.5, 0.5),
-                vy=random.uniform(1.0, 3.0),
-                size=random.uniform(2, 4),
-                lifetime=12,
-                p_type="smoke"
-            ))
-
-        # 3. Update active laser beams
+        # 3) Lasers
         if self.laser_cooldown > 0:
             self.laser_cooldown -= 1
+        self.update_lasers()
 
-        self.lasers = [laser for laser in self.lasers if laser.update()]
-
+    # ------------------------------------------------------------------
     def draw(self, surface, offset_x=0, offset_y=0):
-        """Render glowing cyberpunk paddle with cannons and highlights."""
-        draw_rect = pygame.Rect(
-            self.rect.x + offset_x,
-            self.rect.y + offset_y,
-            self.rect.width,
-            self.rect.height
-        )
-
-        # Base glow color depending on power-up
-        main_color = COLOR_CYAN
-        if self.powerups["LASER"] > 0:
-            main_color = COLOR_RED
-        elif self.powerups["MAGNET"] > 0:
-            main_color = COLOR_GOLD
-        elif self.powerups["ENLARGE"] > 0:
-            main_color = COLOR_GREEN
-
-        # Render lasers
         for laser in self.lasers:
             laser.draw(surface, offset_x, offset_y)
 
-        # Outer glowing halo
-        glow_surf = pygame.Surface((draw_rect.width + 12, draw_rect.height + 12), pygame.SRCALPHA)
-        pygame.draw.rect(glow_surf, (*main_color, 60), glow_surf.get_rect(), border_radius=10)
-        surface.blit(glow_surf, (draw_rect.x - 6, draw_rect.y - 6))
+        sprite = _get_paddle_sprite(self.rect.width, self.accent_color())
+        surface.blit(sprite, (self.rect.x + int(offset_x) - 5, self.rect.y + int(offset_y) - 4))
 
-        # Metallic Gradient Body
-        pygame.draw.rect(surface, (20, 25, 45), draw_rect, border_radius=8)
-        pygame.draw.rect(surface, main_color, draw_rect, width=2, border_radius=8)
-
-        # Center neon accent strip
-        accent_w = int(draw_rect.width * 0.6)
-        accent_rect = pygame.Rect(draw_rect.centerx - accent_w // 2, draw_rect.y + 4, accent_w, 3)
-        pygame.draw.rect(surface, main_color, accent_rect, border_radius=2)
-
-        # Laser cannons on sides if active
-        if self.powerups["LASER"] > 0:
-            cannon_l = pygame.Rect(draw_rect.left + 4, draw_rect.top - 6, 8, 8)
-            cannon_r = pygame.Rect(draw_rect.right - 12, draw_rect.top - 6, 8, 8)
-            pygame.draw.rect(surface, COLOR_RED, cannon_l, border_radius=2)
-            pygame.draw.rect(surface, COLOR_RED, cannon_r, border_radius=2)
+        # Laser cannon tips when armed
+        if self.has_powerup("LASER"):
+            top = self.rect.y + int(offset_y)
+            for cx in (self.rect.left + int(offset_x) + 9, self.rect.right + int(offset_x) - 9):
+                pygame.draw.rect(surface, (120, 56, 52), (cx - 3, top - 6, 6, 6), border_radius=2)
+                pygame.draw.rect(surface, (226, 140, 128), (cx - 2, top - 5, 4, 3), border_radius=1)

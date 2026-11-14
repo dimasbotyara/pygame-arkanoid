@@ -1,19 +1,34 @@
 """
-Core Game Engine, Interactive Settings Menu & Localization Manager for Cyberpunk Arkanoid
+Core Game Engine, Menus, Settings & Localization for Arkanoid Deluxe.
+States: menu -> playing -> (paused / level clear / game over / victory) + settings.
 """
-import sys
 import math
 import random
 import pygame
-from settings import *
+
+from settings import (
+    SCREEN_WIDTH, SCREEN_HEIGHT, FPS,
+    BG_TOP, BG_BOTTOM, VIGNETTE_STRENGTH,
+    TEXT_PRIMARY, TEXT_MUTED, TEXT_FAINT,
+    PANEL_COLOR, PANEL_DARK, PANEL_LIGHT, EDGE_DARK,
+    WALL_COLOR, WALL_EDGE,
+    ACCENT_AMBER, ACCENT_GREEN, ACCENT_RED, ACCENT_BLUE, ACCENT_PURPLE,
+    ACCENT_GOLD, ACCENT_TEAL, ACCENT_ROSE,
+    HUD_HEIGHT, WALL_W, PLAY_LEFT, PLAY_RIGHT, PLAY_TOP,
+    PADDLE_Y, BALL_BASE_SPEED, BALL_SPEED_PER_LEVEL, BALL_MAX_SPEED, MAX_BALLS,
+    BALL_MAX_STUCK_FRAMES, POWERUP_DURATION, POWERUP_TYPES, POWERUP_DROP_CHANCE,
+    SHIELD_MAX_HP, SCORE_LEVEL_CLEAR, SCORE_PERFECT_CLEAR, SCORE_POWERUP_CATCH,
+    COMBO_DIVISOR, COMBO_MAX_MULT, LEVEL_COUNT, EXPLOSION_RADIUS,
+    CONTROL_MOUSE, CONTROL_KEYBOARD,
+)
 from config import ConfigManager, TRANSLATIONS
 from sound_effects import SoundManager
 from particles import ParticleManager
 from paddle import Paddle
 from ball import Ball
-from brick import Brick
-from powerup import PowerUp
+from powerup import PowerUp, draw_icon
 from levels import LevelManager
+import ui
 
 # Game States
 STATE_MENU = 0
@@ -24,228 +39,430 @@ STATE_GAME_OVER = 4
 STATE_VICTORY = 5
 STATE_SETTINGS = 6
 
+
 class Game:
     def __init__(self):
         pygame.init()
-        pygame.display.set_caption("CYBERPUNK ARKANOID")
+        pygame.display.set_caption("Arkanoid Deluxe")
         self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
         self.clock = pygame.time.Clock()
 
-        # Config & Localization
+        # Config & localization
         self.config = ConfigManager()
 
-        # Engine Systems
+        # Engine systems
         self.sound = SoundManager()
-        self.sound.enabled = self.config.get("sound_enabled")
-        self.particles = ParticleManager(quality=self.config.get("particle_quality"))
+        self.sound.enabled = self.sound.enabled and self.config.get("sound_enabled")
+        self.sound.set_volume(self.config.get("volume"))
+        self.sound.set_music_enabled(self.config.get("music_enabled"))
+        self.sound.start_music()
+        self.particles = ParticleManager(
+            quality=self.config.get("particle_quality"),
+            screen_shake=self.config.get("screen_shake"),
+        )
 
-        # Game Session Variables
+        # Session state
         self.state = STATE_MENU
+        self.state_frames = 0
         self.control_mode = self.config.get("control_mode")
         self.score = 0
         self.high_score = self.config.get("high_score")
+        self.new_record = False
         self.lives = 3
         self.combo = 0
         self.max_combo = 0
         self.level = 1
-        self.max_levels = 5
-
-        # Settings Selection Index
-        self.selected_setting_idx = 0
+        self.stats = {"bricks": 0, "powerups": 0}
+        self.last_clear_bonus = {}
 
         # Entities
         self.paddle = None
         self.balls = []
         self.bricks = []
         self.powerups = []
-        self.shield_active = False
-        self.shield_timer = 0
+        self.shield_hp = 0
 
-        # UI Fonts
-        self.font_title = pygame.font.SysFont("Arial", 52, bold=True)
-        self.font_header = pygame.font.SysFont("Arial", 34, bold=True)
-        self.font_body = pygame.font.SysFont("Arial", 21)
-        self.font_hud = pygame.font.SysFont("Arial", 19, bold=True)
+        # FX state
+        self.wall_flash = {"left": 0, "right": 0, "top": 0}
+        self.intro_timer = 0
+        self.dust = self._make_dust()
+
+        # Background (pre-rendered once)
+        self.background = self._build_background()
+        self.overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        self.overlay.fill((14, 16, 22, 185))
+
+        # Selection indices
+        self.menu_idx = 0
+        self.pause_idx = 0
+        self.end_idx = 0
+        self.settings_idx = 0
+        self.settings_feedback_timer = 0
+
+        # Menu buttons
+        cx = SCREEN_WIDTH // 2
+        self.menu_buttons = [
+            ui.Button(pygame.Rect(cx - 130, 420, 260, 50), lambda: self.t("PLAY"),
+                      self._start_new_game, accent=ACCENT_GREEN),
+            ui.Button(pygame.Rect(cx - 130, 482, 260, 50), lambda: self.t("SETTINGS"),
+                      lambda: self._set_state(STATE_SETTINGS), accent=ACCENT_AMBER),
+            ui.Button(pygame.Rect(cx - 130, 544, 260, 50), lambda: self.t("QUIT"),
+                      self._quit_game, accent=ACCENT_RED),
+        ]
+        self.pause_buttons = [
+            ui.Button(pygame.Rect(cx - 120, 330, 240, 46), lambda: self.t("RESUME"),
+                      lambda: self._set_state(STATE_PLAYING), accent=ACCENT_GREEN),
+            ui.Button(pygame.Rect(cx - 120, 388, 240, 46), lambda: self.t("RESTART"),
+                      self._restart_session, accent=ACCENT_AMBER),
+            ui.Button(pygame.Rect(cx - 120, 446, 240, 46), lambda: self.t("TO_MENU"),
+                      self._quit_to_menu, accent=ACCENT_RED),
+        ]
+        self.end_buttons = [
+            ui.Button(pygame.Rect(cx - 120, 462, 240, 46),
+                      lambda: self.t("PLAY_AGAIN" if self.state == STATE_VICTORY else "RESTART"),
+                      self._restart_session, accent=ACCENT_GREEN),
+            ui.Button(pygame.Rect(cx - 120, 520, 240, 46), lambda: self.t("TO_MENU"),
+                      self._quit_to_menu, accent=ACCENT_RED),
+        ]
 
         self._reset_game()
+        self.state = STATE_MENU
 
+    # ------------------------------------------------------------------
+    # Localization helpers
+    # ------------------------------------------------------------------
     def t(self, key):
-        """Helper to fetch localized string by key."""
-        lang = self.config.get("language")
         val = TRANSLATIONS.get(key, {})
         if isinstance(val, dict):
-            return val.get(lang, val.get("en", key))
+            return val.get(self.config.get("language"), val.get("en", key))
         return key
 
+    def level_name(self, level_num):
+        names = TRANSLATIONS.get("LEVEL_NAMES", [])
+        if 1 <= level_num <= len(names):
+            return names[level_num - 1].get(self.config.get("language"),
+                                            names[level_num - 1].get("en", ""))
+        return self.t("LEVEL_ENDLESS")
+
+    # ------------------------------------------------------------------
+    # Static visuals
+    # ------------------------------------------------------------------
+    def _make_dust(self):
+        return [
+            {
+                "x": random.uniform(0, SCREEN_WIDTH),
+                "y": random.uniform(0, SCREEN_HEIGHT),
+                "spd": random.uniform(0.08, 0.3),
+                "phase": random.uniform(0, math.pi * 2),
+                "r": random.choice((1, 1, 2)),
+            }
+            for _ in range(26)
+        ]
+
+    def _build_background(self):
+        surf = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+        for y in range(SCREEN_HEIGHT):
+            pygame.draw.line(surf, ui.color_mix(BG_TOP, BG_BOTTOM, y / SCREEN_HEIGHT),
+                             (0, y), (SCREEN_WIDTH, y))
+        # Smooth rectangular vignette: many thin steps so no banding is visible
+        vign = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        steps = 90
+        inset_max = 210
+        for i in range(steps):
+            t = (i + 0.5) / steps
+            inset = int(inset_max * t)
+            alpha = int(VIGNETTE_STRENGTH * (t ** 1.6) / steps * 2.4)
+            pygame.draw.rect(vign, (0, 0, 0, alpha),
+                             (inset, inset, SCREEN_WIDTH - 2 * inset, SCREEN_HEIGHT - 2 * inset),
+                             width=2)
+        surf.blit(vign, (0, 0))
+        return surf.convert()
+
+    # ------------------------------------------------------------------
+    # Session control
+    # ------------------------------------------------------------------
+    def _set_state(self, state):
+        self.state = state
+        self.state_frames = 0
+
     def _reset_game(self):
-        """Reset score, lives and entities for a fresh game session."""
+        """Fresh session: score, lives, level 1."""
         self.score = 0
         self.lives = 3
         self.combo = 0
         self.max_combo = 0
         self.level = 1
-        self.shield_active = False
-        self.shield_timer = 0
+        self.new_record = False
+        self.stats = {"bricks": 0, "powerups": 0}
         self._load_current_level()
 
     def _load_current_level(self):
-        """Load paddle, balls, and bricks for current level."""
         self.paddle = Paddle()
-        self.balls = [Ball()]
+        self.balls = [Ball(self.paddle.rect.centerx, PADDLE_Y - 24)]
+        ball_speed = min(BALL_MAX_SPEED, BALL_BASE_SPEED + BALL_SPEED_PER_LEVEL * (self.level - 1))
+        for b in self.balls:
+            b.speed = ball_speed
+            b.vx, b.vy = 0.0, -b.speed
         self.bricks = LevelManager.load_level(self.level)
         self.powerups.clear()
-        self.particles.particles.clear()
-        self.particles.floating_texts.clear()
-        self.shield_active = False
+        self.particles.clear()
+        self.shield_hp = 0
+        self.perfect_level = True
+        self.intro_timer = 130
+        self.wall_flash = {"left": 0, "right": 0, "top": 0}
 
+    def _start_new_game(self):
+        self._reset_game()
+        self._set_state(STATE_PLAYING)
+
+    def _restart_session(self):
+        self._start_new_game()
+
+    def _quit_to_menu(self):
+        self._save_high_score()
+        self._set_state(STATE_MENU)
+
+    def _quit_game(self):
+        self._save_high_score()
+        pygame.quit()
+        raise SystemExit(0)
+
+    def _save_high_score(self):
+        if self.score > self.high_score:
+            self.high_score = self.score
+            self.new_record = True
+            self.config.set("high_score", self.high_score)
+
+    # ------------------------------------------------------------------
+    # Main loop
+    # ------------------------------------------------------------------
     def run(self):
-        """Main Game Loop."""
         running = True
         while running:
             dt = self.clock.tick(FPS)
             running = self._handle_events()
             self._update()
             self._draw()
-
+        self._save_high_score()
         pygame.quit()
-        sys.exit()
 
+    # ------------------------------------------------------------------
+    # Events
+    # ------------------------------------------------------------------
     def _handle_events(self):
-        """Process keyboard & mouse inputs."""
         mouse_pos = pygame.mouse.get_pos()
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return False
 
             if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_TAB or event.key == pygame.K_c:
+                    self._toggle_control_mode(mouse_pos)
+                    continue
+
                 if event.key == pygame.K_ESCAPE:
                     if self.state == STATE_PLAYING:
-                        self.state = STATE_PAUSED
-                    elif self.state in (STATE_PAUSED, STATE_SETTINGS):
-                        self.state = STATE_PLAYING if self.state == STATE_PAUSED else STATE_MENU
-
-                if event.key in (pygame.K_c, pygame.K_TAB):
-                    # Toggle Control Mode
-                    self.control_mode = CONTROL_KEYBOARD if self.control_mode == CONTROL_MOUSE else CONTROL_MOUSE
-                    self.config.set("control_mode", self.control_mode)
-                    txt = f"MODE: {'KEYBOARD' if self.control_mode == CONTROL_KEYBOARD else 'MOUSE'}"
-                    self.particles.create_floating_text(txt, SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2 + 100, COLOR_CYAN)
+                        self._set_state(STATE_PAUSED)
+                    elif self.state == STATE_PAUSED:
+                        self._set_state(STATE_PLAYING)
+                    elif self.state == STATE_SETTINGS:
+                        self._set_state(STATE_MENU)
+                    continue
 
                 if self.state == STATE_MENU:
-                    if event.key in (pygame.K_SPACE, pygame.K_RETURN):
-                        self._reset_game()
-                        self.state = STATE_PLAYING
-                    elif event.key == pygame.K_s:
-                        self.state = STATE_SETTINGS
+                    if event.key in (pygame.K_UP, pygame.K_w):
+                        self.menu_idx = (self.menu_idx - 1) % len(self.menu_buttons)
+                    elif event.key in (pygame.K_DOWN, pygame.K_s):
+                        self.menu_idx = (self.menu_idx + 1) % len(self.menu_buttons)
+                    elif event.key in (pygame.K_SPACE, pygame.K_RETURN):
+                        self.menu_buttons[self.menu_idx].activate()
+                    elif event.key == pygame.K_F10:
+                        self._start_new_game()
 
                 elif self.state == STATE_SETTINGS:
+                    n = len(self._settings_options()) + 1  # +1 = back button
                     if event.key in (pygame.K_UP, pygame.K_w):
-                        self.selected_setting_idx = (self.selected_setting_idx - 1) % 5
+                        self.settings_idx = (self.settings_idx - 1) % n
                     elif event.key in (pygame.K_DOWN, pygame.K_s):
-                        self.selected_setting_idx = (self.selected_setting_idx + 1) % 5
-                    elif event.key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d, pygame.K_RETURN, pygame.K_SPACE):
-                        self._toggle_setting_option(self.selected_setting_idx)
+                        self.settings_idx = (self.settings_idx + 1) % n
+                    elif event.key in (pygame.K_LEFT, pygame.K_a):
+                        self._adjust_setting(self.settings_idx, -1)
+                    elif event.key in (pygame.K_RIGHT, pygame.K_d):
+                        self._adjust_setting(self.settings_idx, +1)
+                    elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        self._adjust_setting(self.settings_idx, 0)
 
                 elif self.state == STATE_PLAYING:
-                    if event.key == pygame.K_SPACE:
-                        for ball in self.balls:
-                            if ball.is_stuck:
-                                ball.launch()
+                    if event.key in (pygame.K_SPACE, pygame.K_RETURN):
+                        self._launch_stuck_balls()
                         self.paddle.shoot_lasers(self.particles, self.sound)
 
                 elif self.state == STATE_PAUSED:
-                    if event.key == pygame.K_r:
-                        self._reset_game()
-                        self.state = STATE_PLAYING
+                    if event.key in (pygame.K_UP, pygame.K_w):
+                        self.pause_idx = (self.pause_idx - 1) % len(self.pause_buttons)
+                    elif event.key in (pygame.K_DOWN, pygame.K_s):
+                        self.pause_idx = (self.pause_idx + 1) % len(self.pause_buttons)
+                    elif event.key in (pygame.K_SPACE, pygame.K_RETURN):
+                        self.pause_buttons[self.pause_idx].activate()
+                    elif event.key == pygame.K_r:
+                        self._restart_session()
                     elif event.key == pygame.K_q:
-                        self.state = STATE_MENU
+                        self._quit_to_menu()
 
-                elif self.state in (STATE_GAME_OVER, STATE_VICTORY, STATE_LEVEL_CLEAR):
-                    if event.key in (pygame.K_SPACE, pygame.K_RETURN):
-                        if self.state == STATE_LEVEL_CLEAR:
-                            self.level += 1
-                            self._load_current_level()
-                            self.state = STATE_PLAYING
-                        else:
-                            self._reset_game()
-                            self.state = STATE_PLAYING
+                elif self.state == STATE_LEVEL_CLEAR:
+                    if event.key in (pygame.K_SPACE, pygame.K_RETURN) and self.state_frames > 25:
+                        self.level += 1
+                        self._load_current_level()
+                        self._set_state(STATE_PLAYING)
 
-            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                elif self.state in (STATE_GAME_OVER, STATE_VICTORY):
+                    if self.state_frames > 25:
+                        if event.key in (pygame.K_UP, pygame.K_w):
+                            self.end_idx = (self.end_idx - 1) % len(self.end_buttons)
+                        elif event.key in (pygame.K_DOWN, pygame.K_s):
+                            self.end_idx = (self.end_idx + 1) % len(self.end_buttons)
+                        elif event.key in (pygame.K_SPACE, pygame.K_RETURN):
+                            self.end_buttons[self.end_idx].activate()
+
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if self.state == STATE_MENU:
-                    # Check if Settings button clicked
-                    settings_btn_rect = pygame.Rect(SCREEN_WIDTH // 2 - 120, 560, 240, 45)
-                    if settings_btn_rect.collidepoint(mouse_pos):
-                        self.state = STATE_SETTINGS
-                    else:
-                        self._reset_game()
-                        self.state = STATE_PLAYING
+                    for i, btn in enumerate(self.menu_buttons):
+                        if btn.hit(mouse_pos):
+                            self.menu_idx = i
+                            btn.activate()
+                            break
 
                 elif self.state == STATE_SETTINGS:
                     self._handle_settings_click(mouse_pos)
 
                 elif self.state == STATE_PLAYING:
-                    for ball in self.balls:
-                        if ball.is_stuck:
-                            ball.launch()
+                    self._launch_stuck_balls()
                     self.paddle.shoot_lasers(self.particles, self.sound)
 
-                elif self.state in (STATE_GAME_OVER, STATE_VICTORY, STATE_LEVEL_CLEAR):
-                    if self.state == STATE_LEVEL_CLEAR:
+                elif self.state == STATE_PAUSED:
+                    for i, btn in enumerate(self.pause_buttons):
+                        if btn.hit(mouse_pos):
+                            self.pause_idx = i
+                            btn.activate()
+                            break
+
+                elif self.state == STATE_LEVEL_CLEAR:
+                    if self.state_frames > 25:
                         self.level += 1
                         self._load_current_level()
-                        self.state = STATE_PLAYING
-                    else:
-                        self._reset_game()
-                        self.state = STATE_PLAYING
+                        self._set_state(STATE_PLAYING)
+
+                elif self.state in (STATE_GAME_OVER, STATE_VICTORY):
+                    if self.state_frames > 25:
+                        for i, btn in enumerate(self.end_buttons):
+                            if btn.hit(mouse_pos):
+                                self.end_idx = i
+                                btn.activate()
+                                break
 
         return True
 
-    def _toggle_setting_option(self, idx):
-        """Toggle value for setting at index idx."""
+    def _toggle_control_mode(self, mouse_pos):
+        self.control_mode = CONTROL_KEYBOARD if self.control_mode == CONTROL_MOUSE else CONTROL_MOUSE
+        self.config.set("control_mode", self.control_mode)
+        if self.state == STATE_PLAYING:
+            txt = "KEYBOARD" if self.control_mode == CONTROL_KEYBOARD else "MOUSE"
+            self.particles.create_floating_text(f"{txt}", SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2 + 80, ACCENT_TEAL)
+
+    def _launch_stuck_balls(self):
+        for ball in self.balls:
+            ball.launch()
+
+    # ------------------------------------------------------------------
+    # Settings
+    # ------------------------------------------------------------------
+    def _settings_options(self):
+        lang = self.config.get("language")
+        return [
+            ("LANGUAGE", "English" if lang == "en" else "Русский"),
+            ("CONTROLS", self.t("CONTROL_MOUSE") if self.control_mode == CONTROL_MOUSE else self.t("CONTROL_KEYBOARD")),
+            ("SOUND", self.t("ENABLED") if self.sound.enabled else self.t("DISABLED")),
+            ("MUSIC", self.t("ENABLED") if self.config.get("music_enabled") else self.t("DISABLED")),
+            ("VOLUME", f"{int(self.config.get('volume') * 100)}%"),
+            ("PARTICLES", self.config.get("particle_quality")),
+            ("SCREEN_SHAKE", self.t("ENABLED") if self.config.get("screen_shake") else self.t("DISABLED")),
+            ("RESET_HS", ""),
+        ]
+
+    def _adjust_setting(self, idx, direction):
+        """direction: 0 = cycle/activate, -1/+1 = prev/next value."""
         if idx == 0:
-            # Language (en <-> ru)
-            cur = self.config.get("language")
-            self.config.set("language", "ru" if cur == "en" else "en")
+            self.config.set("language", "ru" if self.config.get("language") == "en" else "en")
         elif idx == 1:
-            # Control Mode
             self.control_mode = CONTROL_KEYBOARD if self.control_mode == CONTROL_MOUSE else CONTROL_MOUSE
             self.config.set("control_mode", self.control_mode)
         elif idx == 2:
-            # Sound FX
-            cur = self.config.get("sound_enabled")
-            self.sound.enabled = not cur
+            self.sound.enabled = not self.sound.enabled
             self.config.set("sound_enabled", self.sound.enabled)
         elif idx == 3:
-            # Particle Quality
+            music = not self.config.get("music_enabled")
+            self.config.set("music_enabled", music)
+            self.sound.set_music_enabled(music)
+        elif idx == 4:
+            vol = self.config.get("volume") + 0.1 * (direction if direction else 1)
+            vol = max(0.0, min(1.0, round(vol, 2)))
+            self.config.set("volume", vol)
+            self.sound.set_volume(vol)
+        elif idx == 5:
             quals = ["HIGH", "MEDIUM", "LOW"]
             cur = self.config.get("particle_quality")
-            nxt = quals[(quals.index(cur) + 1) % len(quals)]
-            self.config.set("particle_quality", nxt)
-            self.particles.set_quality(nxt)
-        elif idx == 4:
-            # Save & Return
-            self.state = STATE_MENU
+            if direction < 0:
+                cur = quals[(quals.index(cur) - 1) % len(quals)]
+            else:
+                cur = quals[(quals.index(cur) + 1) % len(quals)]
+            self.config.set("particle_quality", cur)
+            self.particles.set_quality(cur)
+        elif idx == 6:
+            shake = not self.config.get("screen_shake")
+            self.config.set("screen_shake", shake)
+            self.particles.set_screen_shake(shake)
+        elif idx == 7:
+            self.high_score = 0
+            self.config.set("high_score", 0)
+            self.settings_feedback_timer = 90
+        elif idx == 8:
+            self._set_state(STATE_MENU)
 
     def _handle_settings_click(self, mouse_pos):
-        """Check mouse clicks on settings items."""
-        box_left = SCREEN_WIDTH // 2 - 250
-        start_y = 230
-        item_h = 55
-
-        for i in range(4):
-            rect = pygame.Rect(box_left, start_y + i * item_h, 500, 45)
+        rows = self._settings_options()
+        box_left = SCREEN_WIDTH // 2 - 290
+        start_y = 168
+        row_h = 47
+        for i in range(len(rows)):
+            rect = pygame.Rect(box_left, start_y + i * row_h, 580, 42)
             if rect.collidepoint(mouse_pos):
-                self.selected_setting_idx = i
-                self._toggle_setting_option(i)
+                self.settings_idx = i
+                if i == 4:  # volume row: click side to adjust
+                    direction = 1 if mouse_pos[0] > rect.centerx else -1
+                    self._adjust_setting(i, direction)
+                else:
+                    self._adjust_setting(i, 0)
                 return
-
-        back_rect = pygame.Rect(SCREEN_WIDTH // 2 - 120, 520, 240, 45)
+        back_rect = pygame.Rect(SCREEN_WIDTH // 2 - 130, start_y + len(rows) * row_h + 14, 260, 46)
         if back_rect.collidepoint(mouse_pos):
-            self.state = STATE_MENU
+            self._set_state(STATE_MENU)
+        else:
+            self.settings_idx = len(rows)  # selects the back button for Enter key
 
+    # ------------------------------------------------------------------
+    # Update
+    # ------------------------------------------------------------------
     def _update(self):
-        """Update game state logic."""
+        self.state_frames += 1
         self.particles.update()
+        self._update_dust()
+        self._sync_hover(pygame.mouse.get_pos())
+
+        if self.settings_feedback_timer > 0:
+            self.settings_feedback_timer -= 1
+        for side in self.wall_flash:
+            if self.wall_flash[side] > 0:
+                self.wall_flash[side] -= 1
 
         if self.state != STATE_PLAYING:
             return
@@ -253,359 +470,617 @@ class Game:
         mouse_pos = pygame.mouse.get_pos()
         keys_pressed = pygame.key.get_pressed()
 
-        # Update Paddle
-        self.paddle.update(self.control_mode, mouse_pos, keys_pressed, self.particles)
+        # Level intro countdown
+        if self.intro_timer > 0:
+            self.intro_timer -= 1
 
-        # Update lasers
+        # Paddle & bricks
+        self.paddle.update(self.control_mode, mouse_pos, keys_pressed, self.particles)
+        for brick in self.bricks:
+            brick.update()
+
+        # Lasers vs bricks
         for laser in list(self.paddle.lasers):
             for brick in list(self.bricks):
                 if laser.rect.colliderect(brick.rect):
                     if laser in self.paddle.lasers:
                         self.paddle.lasers.remove(laser)
+                    self.particles.create_sparks(laser.x, brick.rect.bottom, (220, 130, 110), count=6)
                     self._destroy_brick(brick)
                     break
 
-        # Update Balls
-        remaining_balls = []
+        # Balls
+        remaining = []
         for ball in list(self.balls):
             status = ball.update(self.paddle, self.particles)
 
+            # Wall flash FX
+            if status in ("left", "right", "top"):
+                self.wall_flash[status] = 7
+
             ball.check_paddle_collision(self.paddle, self.sound, self.particles)
 
-            # Check bottom shield
-            if self.shield_active and ball.y + ball.radius >= SCREEN_HEIGHT - 12:
+            # Shield bounce
+            if self.shield_hp > 0 and ball.vy > 0 and ball.y + ball.radius >= SCREEN_HEIGHT - 14:
+                ball.y = SCREEN_HEIGHT - 14 - ball.radius
                 ball.vy = -abs(ball.vy)
-                ball.y = SCREEN_HEIGHT - 16
-                self.sound.play('metal_hit')
-                self.particles.create_sparks(ball.x, ball.y, COLOR_PURPLE, count=15)
-                self.shield_active = False
+                self.shield_hp -= 1
+                self.sound.play('shield_bounce')
+                self.particles.create_sparks(ball.x, SCREEN_HEIGHT - 12, ACCENT_BLUE, count=14)
 
-            # Check brick collision
+            # Brick collisions
             for brick in list(self.bricks):
-                brick.update()
-                col_res = ball.check_brick_collision(brick)
-                if col_res:
+                col = ball.check_brick_collision(brick)
+                if col == "hit":
                     self._destroy_brick(brick, ball)
+                    break
+                if col == "bounce":
+                    self._destroy_brick(brick, ball)   # unbreakable: sound & sparks only
+                    break
+
+            # Safety: never let the ball stay inside geometry
+            for brick in self.bricks:
+                if ball.push_out_of(brick):
                     break
 
             if status != "lost":
-                remaining_balls.append(ball)
+                remaining.append(ball)
 
-        self.balls = remaining_balls
+        self.balls = remaining
 
-        # Check if all balls lost
-        if len(self.balls) == 0:
-            self.lives -= 1
-            self.combo = 0
-            self.sound.play('lose_life')
-            self.particles.add_screen_shake(12.0)
+        # Auto-launch idle stuck balls
+        for ball in self.balls:
+            if ball.is_stuck and ball.stuck_frames > BALL_MAX_STUCK_FRAMES:
+                ball.launch()
 
-            if self.lives <= 0:
-                self.state = STATE_GAME_OVER
-                if self.score > self.high_score:
-                    self.high_score = self.score
-                    self.config.set("high_score", self.high_score)
-            else:
-                self.balls = [Ball(self.paddle.rect.centerx, self.paddle.rect.top - 20)]
+        # Life lost
+        if not self.balls:
+            self._lose_life()
+            if self.state != STATE_PLAYING:
+                return  # game over — do not run level-completion checks on a dead session
 
-        # Update Power-ups
+        # Power-ups
         for pu in list(self.powerups):
             if not pu.update():
                 self.powerups.remove(pu)
-            elif pu.rect.colliderect(self.paddle.rect):
+            elif pu.rect.colliderect(self.paddle.rect.inflate(4, 8)):
                 self._apply_powerup(pu)
                 self.powerups.remove(pu)
 
-        # Check level completion
-        destructible_bricks = [b for b in self.bricks if not b.is_unbreakable]
-        if len(destructible_bricks) == 0:
-            self.sound.play('victory')
-            self.score += 500
-            if self.level >= self.max_levels:
-                self.state = STATE_VICTORY
-                if self.score > self.high_score:
-                    self.high_score = self.score
-                    self.config.set("high_score", self.high_score)
-            else:
-                self.state = STATE_LEVEL_CLEAR
+        # Level completion
+        if not any(not b.is_unbreakable for b in self.bricks):
+            self._complete_level()
 
-    def _destroy_brick(self, brick, ball=None):
-        """Handle brick destruction, explosions, particle FX & powerups."""
-        is_destroyed = brick.hit(damage=1, force_destroy=(ball.is_fireball if ball else False))
-
-        if is_destroyed:
-            if brick in self.bricks:
-                self.bricks.remove(brick)
-
-            self.combo += 1
-            if self.combo > self.max_combo:
-                self.max_combo = self.combo
-            combo_mult = min(5, 1 + self.combo // 4)
-            points_earned = brick.points * combo_mult
-            self.score += points_earned
-
-            txt = f"+{points_earned}" if combo_mult == 1 else f"+{points_earned} (x{combo_mult})"
-            self.particles.create_floating_text(txt, brick.rect.centerx, brick.rect.centery, brick.color)
-
-            self.particles.create_explosion(brick.rect.centerx, brick.rect.centery, brick.color)
-            self.particles.add_screen_shake(4.0)
-
-            if brick.is_explosive:
-                self.sound.play('explosion')
-                self.particles.add_screen_shake(10.0)
-                for adj_b in list(self.bricks):
-                    dist = math.hypot(adj_b.rect.centerx - brick.rect.centerx, adj_b.rect.centery - brick.rect.centery)
-                    if dist < 120:
-                        self._destroy_brick(adj_b, ball)
-            else:
-                self.sound.play('brick_hit')
-
-            if brick.b_type == "spawner" or random.random() < 0.22:
-                self.powerups.append(PowerUp(brick.rect.centerx, brick.rect.centery))
-
+    def _lose_life(self):
+        self.lives -= 1
+        self.combo = 0
+        self.perfect_level = False
+        self.sound.play('lose_life')
+        self.particles.add_screen_shake(7.0)
+        if self.lives <= 0:
+            self._save_high_score()
+            self.sound.play('game_over')
+            self._set_state(STATE_GAME_OVER)
+            self.end_idx = 0
         else:
+            ball = Ball(self.paddle.rect.centerx, PADDLE_Y - 24)
+            ball.speed = min(BALL_MAX_SPEED, BALL_BASE_SPEED + BALL_SPEED_PER_LEVEL * (self.level - 1))
+            self.balls = [ball]
+
+    def _complete_level(self):
+        bonus = {"level": SCORE_LEVEL_CLEAR, "perfect": 0}
+        if self.perfect_level:
+            bonus["perfect"] = SCORE_PERFECT_CLEAR
+        self.score += bonus["level"] + bonus["perfect"]
+        self.last_clear_bonus = bonus
+        self._save_high_score()
+
+        if self.level >= LEVEL_COUNT:
+            self.sound.play('victory')
+            self._set_state(STATE_VICTORY)
+            self.end_idx = 0
+        else:
+            self.sound.play('level_clear')
+            self._set_state(STATE_LEVEL_CLEAR)
+
+    # ------------------------------------------------------------------
+    # Bricks & powerups
+    # ------------------------------------------------------------------
+    def _combo_tier(self):
+        return min(COMBO_MAX_MULT, 1 + self.combo // COMBO_DIVISOR)
+
+    def _destroy_brick(self, brick, ball=None, chain=False):
+        fireball = bool(ball and ball.is_fireball and not brick.is_unbreakable)
+        destroyed = brick.hit(damage=1, force_destroy=fireball)
+
+        if not destroyed:
             self.sound.play('metal_hit')
-            self.particles.create_sparks(brick.rect.centerx, brick.rect.centery, COLOR_GRAY, count=8)
+            self.particles.create_sparks(brick.rect.centerx, brick.rect.centery,
+                                         (170, 176, 190), count=7)
+            return
 
-    def _apply_powerup(self, powerup):
-        """Apply powerup and show localized floating text."""
-        self.sound.play('powerup')
-        self.score += 200
+        if brick in self.bricks:
+            self.bricks.remove(brick)
+        self.stats["bricks"] += 1
 
-        pu_name_dict = TRANSLATIONS.get("POWERUPS", {}).get(powerup.type_code, {})
-        lang = self.config.get("language")
-        display_name = pu_name_dict.get(lang, powerup.name)
+        self.combo += 1
+        old_tier = self._combo_tier() - 1
+        new_tier = self._combo_tier()
+        if self.combo > self.max_combo:
+            self.max_combo = self.combo
+        if new_tier > old_tier and new_tier > 1:
+            self.sound.play('combo')
+            self.particles.create_floating_text(
+                f"{self.t('COMBO')} x{new_tier}!", brick.rect.centerx, brick.rect.top - 18, ACCENT_PURPLE)
 
-        self.particles.create_floating_text(f"{display_name}!", self.paddle.rect.centerx, self.paddle.rect.top - 20, powerup.color, font_size=24)
+        mult = self._combo_tier()
+        points = brick.points * mult
+        self.score += points
+        if brick.points > 0:
+            txt = f"+{points}" if mult == 1 else f"+{points} x{mult}"
+            self.particles.create_floating_text(txt, brick.rect.centerx, brick.rect.centery, brick.color())
 
-        code = powerup.type_code
+        self.particles.create_explosion(brick.rect.centerx, brick.rect.centery, brick.color())
+        self.particles.add_screen_shake(2.5)
+
+        if brick.b_type == "glass":
+            self.sound.play('glass_hit')
+        elif not brick.is_explosive:
+            self.sound.play('brick_hit')
+
+        if brick.is_explosive:
+            self.sound.play('explosion')
+            self.particles.add_screen_shake(6.0)
+            self.particles.create_shockwave(brick.rect.centerx, brick.rect.centery, ACCENT_AMBER)
+            for adj in list(self.bricks):
+                dist = math.hypot(adj.rect.centerx - brick.rect.centerx,
+                                  adj.rect.centery - brick.rect.centery)
+                if dist < EXPLOSION_RADIUS:
+                    self._destroy_brick(adj, ball, chain=True)
+
+        # Drops: spawner always drops a good capsule; others weighted random
+        if brick.b_type == "spawner":
+            self.powerups.append(PowerUp(brick.rect.centerx, brick.rect.centery, force_good=True))
+        elif chain:
+            pass
+        elif random.random() < POWERUP_DROP_CHANCE:
+            self.powerups.append(PowerUp(brick.rect.centerx, brick.rect.centery))
+
+    def _apply_powerup(self, pu):
+        self.stats["powerups"] += 1
+        names = TRANSLATIONS.get("POWERUPS", {})
+        display = names.get(pu.type_code, {}).get(self.config.get("language"),
+                                                  names.get(pu.type_code, {}).get("en", pu.type_code))
+        color = ACCENT_RED if pu.is_bad else pu.color
+        self.particles.create_floating_text(display, self.paddle.rect.centerx,
+                                            self.paddle.rect.top - 24, color, font_size=24)
+        self.particles.create_sparks(pu.x, pu.y, pu.color, count=12)
+
+        code = pu.type_code
+        if pu.is_bad:
+            self.sound.play('bad_powerup')
+            self.particles.add_screen_shake(3.0)
+        else:
+            self.sound.play('powerup')
+            self.score += SCORE_POWERUP_CATCH
+
         if code == "ENLARGE":
-            self.paddle.set_enlarged()
+            self.paddle.set_powerup("ENLARGE", POWERUP_DURATION)
+        elif code == "SHRINK":
+            self.paddle.set_powerup("SHRINK", POWERUP_DURATION)
         elif code == "LASER":
-            self.paddle.set_laser()
+            self.paddle.set_powerup("LASER", POWERUP_DURATION)
         elif code == "MAGNET":
-            self.paddle.set_magnet()
+            self.paddle.set_powerup("MAGNET", POWERUP_DURATION)
         elif code == "MULTIBALL":
-            new_balls = []
-            for b in self.balls:
-                b1 = Ball(b.x, b.y)
-                b1.vx, b1.vy = -b.vx * 0.9, b.vy
-                b1.is_stuck = False
-                b2 = Ball(b.x, b.y)
-                b2.vx, b2.vy = b.vx * 1.1, -abs(b.vy)
-                b2.is_stuck = False
-                new_balls.extend([b1, b2])
-            self.balls.extend(new_balls)
+            parents = list(self.balls)[:MAX_BALLS]
+            for b in parents:
+                if len(self.balls) >= MAX_BALLS:
+                    break
+                for spread in (+0.5, -0.5):
+                    if len(self.balls) >= MAX_BALLS:
+                        break
+                    nb = Ball(b.x, b.y)
+                    nb.speed = b.speed
+                    nb.vx, nb.vy = b.vx, b.vy
+                    nb.launch_up(spread)
+                    self.balls.append(nb)
         elif code == "FIREBALL":
             for b in self.balls:
-                b.set_fireball()
-        elif code == "SHIELD":
-            self.shield_active = True
+                b.set_fireball(POWERUP_DURATION)
         elif code == "SLOW":
             for b in self.balls:
-                b.speed = max(5.0, b.speed * 0.7)
-                b.vx *= 0.7
-                b.vy *= 0.7
+                self._rescale_ball(b, 0.75, floor=4.2)
+        elif code == "SPEED":
+            for b in self.balls:
+                self._rescale_ball(b, 1.22, ceil=BALL_MAX_SPEED)
+        elif code == "SHIELD":
+            self.shield_hp = SHIELD_MAX_HP
         elif code == "LIFE":
-            self.lives += 1
+            self.lives = min(9, self.lives + 1)
 
+    @staticmethod
+    def _rescale_ball(ball, factor, floor=None, ceil=None):
+        new_speed = ball.speed * factor
+        if floor is not None:
+            new_speed = max(floor, new_speed)
+        if ceil is not None:
+            new_speed = min(ceil, new_speed)
+        mag = math.hypot(ball.vx, ball.vy) or 1.0
+        k = new_speed / mag
+        ball.vx *= k
+        ball.vy *= k
+        ball.speed = new_speed
+
+    # ------------------------------------------------------------------
+    # Hover sync & ambient
+    # ------------------------------------------------------------------
+    def _sync_hover(self, mouse_pos):
+        if self.state == STATE_MENU:
+            for i, btn in enumerate(self.menu_buttons):
+                if btn.hit(mouse_pos):
+                    self.menu_idx = i
+                    break
+        elif self.state == STATE_PAUSED:
+            for i, btn in enumerate(self.pause_buttons):
+                if btn.hit(mouse_pos):
+                    self.pause_idx = i
+                    break
+        elif self.state in (STATE_GAME_OVER, STATE_VICTORY):
+            for i, btn in enumerate(self.end_buttons):
+                if btn.hit(mouse_pos):
+                    self.end_idx = i
+                    break
+
+    def _update_dust(self):
+        for d in self.dust:
+            d["y"] += d["spd"]
+            d["phase"] += 0.01
+            d["x"] += math.sin(d["phase"]) * 0.15
+            if d["y"] > SCREEN_HEIGHT:
+                d["y"] = -4
+                d["x"] = random.uniform(0, SCREEN_WIDTH)
+
+    # ------------------------------------------------------------------
+    # Drawing
+    # ------------------------------------------------------------------
     def _draw(self):
-        """Render frame."""
         off_x, off_y = self.particles.get_shake_offset()
 
-        self.screen.fill(COLOR_BG)
+        self.screen.blit(self.background, (0, 0))
+        self._draw_dust()
+        self._draw_walls(off_x, off_y)
+        self._draw_shield(off_x, off_y)
 
-        # Neon Grid
-        for x in range(0, SCREEN_WIDTH, 40):
-            pygame.draw.line(self.screen, COLOR_GRID, (x + off_x, 0), (x + off_x, SCREEN_HEIGHT), 1)
-        for y in range(0, SCREEN_HEIGHT, 40):
-            pygame.draw.line(self.screen, COLOR_GRID, (0, y + off_y), (SCREEN_WIDTH, y + off_y), 1)
+        in_game = self.state in (STATE_PLAYING, STATE_PAUSED, STATE_LEVEL_CLEAR,
+                                 STATE_GAME_OVER, STATE_VICTORY)
 
-        pygame.draw.line(self.screen, COLOR_CYAN, (0 + off_x, 40 + off_y), (SCREEN_WIDTH + off_x, 40 + off_y), 2)
-
-        if self.shield_active:
-            pygame.draw.line(self.screen, COLOR_PURPLE, (0 + off_x, SCREEN_HEIGHT - 10 + off_y), (SCREEN_WIDTH + off_x, SCREEN_HEIGHT - 10 + off_y), 6)
-            pygame.draw.line(self.screen, COLOR_WHITE, (0 + off_x, SCREEN_HEIGHT - 10 + off_y), (SCREEN_WIDTH + off_x, SCREEN_HEIGHT - 10 + off_y), 2)
-
-        # Entities
-        for b in self.bricks:
-            b.draw(self.screen, off_x, off_y)
-
-        for pu in self.powerups:
-            pu.draw(self.screen, off_x, off_y)
-
-        if self.paddle:
-            self.paddle.draw(self.screen, off_x, off_y)
-
-        for ball in self.balls:
-            ball.draw(self.screen, off_x, off_y)
+        if in_game:
+            for brick in self.bricks:
+                brick.draw(self.screen, off_x, off_y)
+            for pu in self.powerups:
+                pu.draw(self.screen, off_x, off_y)
+            if self.paddle:
+                self.paddle.draw(self.screen, off_x, off_y)
+            for ball in self.balls:
+                ball.draw_aim_guide(self.screen, self.paddle)
+            for ball in self.balls:
+                ball.draw(self.screen, off_x, off_y)
 
         self.particles.draw(self.screen, off_x, off_y)
 
-        self._draw_hud()
+        if in_game:
+            self._draw_hud()
+            self._draw_effects_bar()
+            self._draw_fall_warnings()
 
         # Overlays
         if self.state == STATE_MENU:
-            self._draw_menu_overlay()
+            self._draw_menu()
         elif self.state == STATE_SETTINGS:
-            self._draw_settings_overlay()
+            self._draw_settings()
         elif self.state == STATE_PAUSED:
-            self._draw_pause_overlay()
+            self._draw_pause()
         elif self.state == STATE_LEVEL_CLEAR:
-            self._draw_banner_overlay(self.t("LEVEL_CLEAR"), self.t("CONTINUE"), COLOR_GREEN)
+            self._draw_banner(
+                self.t("LEVEL_CLEAR"), ACCENT_GREEN,
+                extra_lines=self._clear_stats_lines())
         elif self.state == STATE_GAME_OVER:
-            self._draw_banner_overlay(self.t("GAME_OVER"), f"{self.t('SCORE')}: {self.score} | {self.t('CONTINUE')}", COLOR_RED)
+            self._draw_banner(
+                self.t("GAME_OVER"), ACCENT_RED,
+                extra_lines=self._end_stats_lines(), buttons=self.end_buttons)
         elif self.state == STATE_VICTORY:
-            self._draw_banner_overlay(self.t("VICTORY"), f"{self.t('SCORE')}: {self.score}", COLOR_GOLD)
+            self._draw_banner(
+                self.t("VICTORY"), ACCENT_GOLD,
+                extra_lines=self._end_stats_lines(), buttons=self.end_buttons)
+
+        if self.state == STATE_PLAYING and self.intro_timer > 0:
+            self._draw_intro()
 
         pygame.display.flip()
 
+    def _draw_dust(self):
+        for d in self.dust:
+            t = 0.5 + 0.5 * math.sin(d["phase"] * 2)
+            col = ui.color_mix(BG_TOP, (118, 126, 148), t * 0.5)
+            pygame.draw.circle(self.screen, col, (int(d["x"]), int(d["y"])), d["r"])
+
+    def _draw_walls(self, off_x=0, off_y=0):
+        ox, oy = int(off_x), int(off_y)
+        pygame.draw.rect(self.screen, WALL_COLOR, (-6 + ox, PLAY_TOP + oy, WALL_W + 6, SCREEN_HEIGHT))
+        pygame.draw.rect(self.screen, WALL_COLOR, (SCREEN_WIDTH - WALL_W + ox, PLAY_TOP + oy, WALL_W + 6, SCREEN_HEIGHT))
+        # Inner edges
+        pygame.draw.line(self.screen, WALL_EDGE, (PLAY_LEFT + ox, PLAY_TOP + oy), (PLAY_LEFT + ox, SCREEN_HEIGHT + oy), 2)
+        pygame.draw.line(self.screen, WALL_EDGE, (PLAY_RIGHT + ox, PLAY_TOP + oy), (PLAY_RIGHT + ox, SCREEN_HEIGHT + oy), 2)
+        pygame.draw.line(self.screen, WALL_EDGE, (PLAY_LEFT + ox, PLAY_TOP + oy), (PLAY_RIGHT + ox, PLAY_TOP + oy), 2)
+        # Bounce flashes
+        for side, timer in self.wall_flash.items():
+            if timer > 0:
+                k = timer / 7.0
+                col = ui.color_mix(WALL_EDGE, (235, 235, 240), k * 0.8)
+                if side == "left":
+                    pygame.draw.line(self.screen, col, (PLAY_LEFT + ox, PLAY_TOP + oy), (PLAY_LEFT + ox, SCREEN_HEIGHT + oy), 3)
+                elif side == "right":
+                    pygame.draw.line(self.screen, col, (PLAY_RIGHT + ox, PLAY_TOP + oy), (PLAY_RIGHT + ox, SCREEN_HEIGHT + oy), 3)
+                else:
+                    pygame.draw.line(self.screen, col, (PLAY_LEFT + ox, PLAY_TOP + oy), (PLAY_RIGHT + ox, PLAY_TOP + oy), 3)
+
+    def _draw_shield(self, off_x=0, off_y=0):
+        if self.shield_hp <= 0:
+            return
+        ox, oy = int(off_x), int(off_y)
+        seg_w = (PLAY_RIGHT - PLAY_LEFT - 12) // SHIELD_MAX_HP
+        for i in range(self.shield_hp):
+            x = PLAY_LEFT + 6 + i * seg_w
+            rect = pygame.Rect(x + ox, SCREEN_HEIGHT - 10 + oy, seg_w - 6, 6)
+            pygame.draw.rect(self.screen, ACCENT_BLUE, rect, border_radius=3)
+            pygame.draw.rect(self.screen, ui.lighten(ACCENT_BLUE, 0.4), (rect.x, rect.y, rect.w, 2), border_radius=2)
+
     def _draw_hud(self):
-        """Render localized HUD."""
-        pygame.draw.rect(self.screen, (15, 18, 32), (0, 0, SCREEN_WIDTH, 40))
-        pygame.draw.line(self.screen, COLOR_GRID, (0, 40), (SCREEN_WIDTH, 40), 2)
+        pygame.draw.rect(self.screen, PANEL_DARK, (0, 0, SCREEN_WIDTH, HUD_HEIGHT))
+        pygame.draw.line(self.screen, EDGE_DARK, (0, HUD_HEIGHT), (SCREEN_WIDTH, HUD_HEIGHT), 2)
+        mid_y = HUD_HEIGHT // 2
 
-        txt_score = self.font_hud.render(f"{self.t('SCORE')}: {self.score:06d}", True, COLOR_CYAN)
-        txt_hi = self.font_hud.render(f"{self.t('HIGH')}: {self.high_score:06d}", True, COLOR_GRAY)
-        self.screen.blit(txt_score, (20, 10))
-        self.screen.blit(txt_hi, (210, 10))
+        def blit_left(text, x, size, bold, color):
+            surf = ui.get_text(text, size, bold, color)
+            self.screen.blit(surf, surf.get_rect(midleft=(x, mid_y)))
+            return surf.get_width()
 
-        txt_lvl = self.font_hud.render(f"{self.t('LEVEL')} {self.level}/{self.max_levels}", True, COLOR_YELLOW)
-        self.screen.blit(txt_lvl, (SCREEN_WIDTH // 2 - 45, 10))
+        # Score
+        lbl_w = blit_left(self.t("SCORE"), 24, 13, True, TEXT_FAINT)
+        blit_left(f"{self.score:06d}", 30 + lbl_w, 19, True, TEXT_PRIMARY)
 
-        if self.combo > 1:
-            txt_combo = self.font_hud.render(f"{self.t('COMBO')} x{self.combo}", True, COLOR_MAGENTA)
-            self.screen.blit(txt_combo, (SCREEN_WIDTH - 280, 10))
+        # High score
+        hl_w = blit_left(self.t("HIGH"), 250, 13, True, TEXT_FAINT)
+        hi_color = ACCENT_GOLD if (self.score > 0 and self.score >= self.high_score) else TEXT_MUTED
+        blit_left(f"{self.high_score:06d}", 256 + hl_w, 19, True, hi_color)
 
-        for i in range(self.lives):
-            lx = SCREEN_WIDTH - 140 + i * 28
-            ly = 16
-            pygame.draw.rect(self.screen, COLOR_GREEN, (lx, ly, 22, 8), border_radius=3)
+        # Level
+        total = max(LEVEL_COUNT, self.level)
+        ui.draw_text(self.screen, f"{self.t('LEVEL')} {self.level}/{total}", SCREEN_WIDTH // 2,
+                     mid_y, size=17, bold=True, color=ACCENT_AMBER)
 
-    def _draw_menu_overlay(self):
-        """Render animated start menu with Settings button."""
-        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-        overlay.fill((10, 12, 24, 210))
-        self.screen.blit(overlay, (0, 0))
+        # Combo chip
+        if self.combo >= 2:
+            tier = self._combo_tier()
+            chip_txt = f"{self.t('COMBO')} x{tier}"
+            chip_surf = ui.get_text(chip_txt, 15, True, TEXT_PRIMARY)
+            chip_rect = pygame.Rect(0, 0, chip_surf.get_width() + 20, 26)
+            chip_rect.right = SCREEN_WIDTH - 180
+            chip_rect.centery = mid_y
+            pygame.draw.rect(self.screen, (48, 40, 62), chip_rect, border_radius=13)
+            pygame.draw.rect(self.screen, ACCENT_PURPLE, chip_rect, width=1, border_radius=13)
+            self.screen.blit(chip_surf, chip_surf.get_rect(center=chip_rect.center))
 
-        title = self.font_title.render(self.t("TITLE"), True, COLOR_CYAN)
-        t_rect = title.get_rect(center=(SCREEN_WIDTH // 2, 170))
-        self.screen.blit(title, t_rect)
+        # Lives (mini paddles)
+        shown = min(self.lives, 6)
+        for i in range(shown):
+            lx = SCREEN_WIDTH - 34 - i * 26
+            pygame.draw.rect(self.screen, ACCENT_GREEN, (lx, mid_y - 3, 20, 7), border_radius=3)
+            pygame.draw.rect(self.screen, ui.darken(ACCENT_GREEN, 0.4), (lx, mid_y - 3, 20, 7), width=1, border_radius=3)
+        if self.lives > 6:
+            surf = ui.get_text(f"x{self.lives}", 13, True, TEXT_MUTED)
+            self.screen.blit(surf, surf.get_rect(midright=(SCREEN_WIDTH - 34 - 6 * 26 - 8, mid_y)))
 
-        sub = self.font_body.render(self.t("SUBTITLE"), True, COLOR_MAGENTA)
-        s_rect = sub.get_rect(center=(SCREEN_WIDTH // 2, 225))
-        self.screen.blit(sub, s_rect)
+    def _draw_effects_bar(self):
+        """Active power-up icons with remaining-time bars (left, under HUD)."""
+        effects = []
+        for code, timer in self.paddle.active_powerups():
+            effects.append((code, timer, POWERUP_DURATION,
+                            ACCENT_RED if code == "SHRINK" else ACCENT_TEAL))
+        if any(b.is_fireball for b in self.balls):
+            ftimer = max((b.fireball_timer for b in self.balls if b.is_fireball), default=0)
+            effects.append(("FIREBALL", ftimer, POWERUP_DURATION, ACCENT_AMBER))
+        if self.shield_hp > 0:
+            effects.append(("SHIELD", self.shield_hp, SHIELD_MAX_HP, ACCENT_BLUE))
 
-        # Info Box
-        box_rect = pygame.Rect(SCREEN_WIDTH // 2 - 260, 275, 520, 240)
-        pygame.draw.rect(self.screen, (20, 25, 45), box_rect, border_radius=12)
-        pygame.draw.rect(self.screen, COLOR_CYAN, box_rect, width=2, border_radius=12)
+        x = 26
+        y = HUD_HEIGHT + 22
+        for code, timer, full, color in effects:
+            pygame.draw.circle(self.screen, PANEL_COLOR, (x, y), 12)
+            pygame.draw.circle(self.screen, EDGE_DARK, (x, y), 12, width=1)
+            draw_icon(self.screen, code, x, y, color)
+            frac = max(0.0, min(1.0, timer / full))
+            bar = pygame.Rect(x - 12, y + 16, 24, 3)
+            ui.draw_progress_bar(self.screen, bar, frac, color)
+            x += 34
 
-        ctrl_str = self.t("CONTROL_MOUSE") if self.control_mode == CONTROL_MOUSE else self.t("CONTROL_KEYBOARD")
-        instructions = TRANSLATIONS.get("INSTRUCTIONS", [])
-        lang = self.config.get("language")
+    def _draw_fall_warnings(self):
+        """Pulsing marker where a ball is about to fall off-screen."""
+        tick = pygame.time.get_ticks() * 0.006
+        for ball in self.balls:
+            if ball.is_stuck or ball.vy <= 0 or ball.y < PADDLE_Y - 10:
+                continue
+            k = 0.5 + 0.5 * math.sin(tick * 3)
+            x = max(PLAY_LEFT + 16, min(PLAY_RIGHT - 16, int(ball.x)))
+            y = SCREEN_HEIGHT - 16
+            col = ui.color_mix(ACCENT_RED, (235, 235, 240), k * 0.5)
+            size = 5 + int(2 * k)
+            pygame.draw.polygon(self.screen, col,
+                                [(x, y + size), (x - size, y - size // 2), (x + size, y - size // 2)])
 
-        for idx, item in enumerate(instructions):
-            tmpl = item.get(lang, item.get("en", ""))
-            line = tmpl.format(ctrl=ctrl_str)
-            col = COLOR_YELLOW if idx == 0 else COLOR_WHITE
-            txt = self.font_body.render(line, True, col)
-            self.screen.blit(txt, (box_rect.x + 25, box_rect.y + 25 + idx * 40))
+    # ------------------------------------------------------------------
+    # Overlays
+    # ------------------------------------------------------------------
+    def _draw_menu(self):
+        self.screen.blit(self.overlay, (0, 0))
+        bob = math.sin(pygame.time.get_ticks() * 0.0018) * 2
 
-        # Start button prompt
-        prompt = self.font_header.render(self.t("START_GAME"), True, COLOR_GREEN)
-        p_rect = prompt.get_rect(center=(SCREEN_WIDTH // 2, 545))
-        self.screen.blit(prompt, p_rect)
+        ui.draw_text(self.screen, self.t("TITLE"), SCREEN_WIDTH // 2, 150 + bob,
+                     size=52, bold=True, color=TEXT_PRIMARY)
+        # Amber underline
+        underline_w = 220
+        pygame.draw.rect(self.screen, ACCENT_AMBER,
+                         (SCREEN_WIDTH // 2 - underline_w // 2, 186 + bob, underline_w, 3), border_radius=2)
+        ui.draw_text(self.screen, self.t("SUBTITLE"), SCREEN_WIDTH // 2, 216 + bob,
+                     size=17, color=TEXT_MUTED)
 
-        # Settings button
-        sett_btn = pygame.Rect(SCREEN_WIDTH // 2 - 120, 600, 240, 45)
-        pygame.draw.rect(self.screen, (30, 38, 65), sett_btn, border_radius=8)
-        pygame.draw.rect(self.screen, COLOR_CYAN, sett_btn, width=2, border_radius=8)
-        txt_s = self.font_body.render(f"⚙️ {self.t('SETTINGS')} [S]", True, COLOR_CYAN)
-        self.screen.blit(txt_s, txt_s.get_rect(center=sett_btn.center))
+        # High score chip
+        chip_txt = f"{self.t('HIGH')}: {self.high_score:06d}"
+        chip_surf = ui.get_text(chip_txt, 15, True, ACCENT_GOLD)
+        chip_rect = pygame.Rect(0, 0, chip_surf.get_width() + 28, 30)
+        chip_rect.center = (SCREEN_WIDTH // 2, 262)
+        ui.draw_panel(self.screen, chip_rect, body=PANEL_COLOR, border=EDGE_DARK, radius=15, shadow=False)
+        self.screen.blit(chip_surf, chip_surf.get_rect(center=chip_rect.center))
 
-    def _draw_settings_overlay(self):
-        """Render interactive Settings menu."""
-        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-        overlay.fill((10, 12, 24, 230))
-        self.screen.blit(overlay, (0, 0))
+        mouse_pos = pygame.mouse.get_pos()
+        for i, btn in enumerate(self.menu_buttons):
+            btn.draw(self.screen, mouse_pos, selected=(i == self.menu_idx))
 
-        title = self.font_title.render(f"⚙️ {self.t('SETTINGS')}", True, COLOR_YELLOW)
-        self.screen.blit(title, title.get_rect(center=(SCREEN_WIDTH // 2, 140)))
+        # Compact instructions
+        y = 622
+        for i, item in enumerate(TRANSLATIONS.get("INSTRUCTIONS", [])[:5]):
+            line = item.get(self.config.get("language"), item.get("en", ""))
+            ui.draw_text(self.screen, line, SCREEN_WIDTH // 2, y + i * 22, size=13,
+                         color=TEXT_FAINT if i else ACCENT_TEAL)
 
-        box_left = SCREEN_WIDTH // 2 - 250
-        start_y = 230
-        item_h = 55
+        ui.draw_text(self.screen, "v2.0", SCREEN_WIDTH - 40, SCREEN_HEIGHT - 16, size=12, color=TEXT_FAINT)
 
-        options = [
-            (self.t("LANGUAGE"), "English" if self.config.get("language") == "en" else "Русский"),
-            (self.t("CONTROLS"), self.t("CONTROL_MOUSE") if self.control_mode == CONTROL_MOUSE else self.t("CONTROL_KEYBOARD")),
-            (self.t("SOUND"), self.t("ENABLED") if self.sound.enabled else self.t("DISABLED")),
-            (self.t("PARTICLES"), self.config.get("particle_quality")),
+    def _draw_settings(self):
+        self.screen.blit(self.overlay, (0, 0))
+        ui.draw_text(self.screen, self.t("SETTINGS"), SCREEN_WIDTH // 2, 108, size=36, bold=True, color=ACCENT_AMBER)
+
+        rows = self._settings_options()
+        box_left = SCREEN_WIDTH // 2 - 290
+        start_y = 168
+        row_h = 47
+        mouse_pos = pygame.mouse.get_pos()
+
+        for i, (key, value) in enumerate(rows):
+            rect = pygame.Rect(box_left, start_y + i * row_h, 580, 42)
+            is_sel = (i == self.settings_idx) or rect.collidepoint(mouse_pos)
+            body = ui.lighten(PANEL_COLOR, 0.06) if is_sel else PANEL_COLOR
+            accent = ACCENT_AMBER if i == self.settings_idx else EDGE_DARK
+            ui.draw_panel(self.screen, rect, body=body, border=accent, radius=8, shadow=False,
+                          border_w=1 if is_sel else 1)
+
+            ui.draw_text(self.screen, self.t(key), rect.x + 18, rect.centery, size=17,
+                         bold=is_sel, color=TEXT_PRIMARY, center=False)
+
+            # Value on the right (right-aligned so long values stay inside the row)
+            if key == "VOLUME":
+                bar_rect = pygame.Rect(rect.right - 256, rect.centery - 7, 150, 14)
+                ui.draw_progress_bar(self.screen, bar_rect, self.config.get("volume"), ACCENT_TEAL)
+                surf = ui.get_text(f"< {value} >", 15, True, ACCENT_TEAL)
+                self.screen.blit(surf, surf.get_rect(midright=(rect.right - 26, rect.centery)))
+            elif value:
+                color = ACCENT_TEAL if is_sel else TEXT_MUTED
+                surf = ui.get_text(f"<  {value}  >", 15, True, color)
+                self.screen.blit(surf, surf.get_rect(midright=(rect.right - 26, rect.centery)))
+
+            if key == "RESET_HS" and self.settings_feedback_timer > 0:
+                ui.draw_text(self.screen, self.t("HS_RESET_DONE"), rect.centerx, rect.y - 12,
+                             size=13, color=ACCENT_GREEN)
+
+        # Back button
+        back_rect = pygame.Rect(SCREEN_WIDTH // 2 - 130, start_y + len(rows) * row_h + 14, 260, 46)
+        ui.draw_button(self.screen, back_rect, self.t("BACK"), ACCENT_AMBER,
+                       selected=self.settings_idx == len(rows))
+
+    def _draw_pause(self):
+        self.screen.blit(self.overlay, (0, 0))
+        panel = pygame.Rect(SCREEN_WIDTH // 2 - 200, 240, 400, 290)
+        ui.draw_panel(self.screen, panel, body=PANEL_COLOR, border=EDGE_DARK, radius=14)
+
+        ui.draw_text(self.screen, self.t("PAUSED"), SCREEN_WIDTH // 2, panel.y + 52,
+                     size=34, bold=True, color=ACCENT_AMBER)
+        pygame.draw.rect(self.screen, ACCENT_AMBER,
+                         (SCREEN_WIDTH // 2 - 60, panel.y + 78, 120, 2), border_radius=1)
+
+        mouse_pos = pygame.mouse.get_pos()
+        for i, btn in enumerate(self.pause_buttons):
+            btn.draw(self.screen, mouse_pos, selected=(i == self.pause_idx))
+
+        ui.draw_text(self.screen, self.t("HINT_RESUME"), SCREEN_WIDTH // 2, panel.bottom - 22,
+                     size=13, color=TEXT_FAINT)
+
+    def _clear_stats_lines(self):
+        bonus = self.last_clear_bonus
+        lines = [
+            f"{self.t('SCORE')}: {self.score}",
+            self.t("LEVEL_BONUS").format(pts=bonus.get("level", 0)),
         ]
+        if bonus.get("perfect"):
+            lines.append(self.t("PERFECT_BONUS").format(pts=bonus["perfect"]))
+        nxt = self.level_name(self.level + 1) if self.level < LEVEL_COUNT else None
+        if nxt:
+            lines.append(self.t("NEXT_LEVEL").format(name=nxt))
+        return lines
 
-        for i, (label, val_str) in enumerate(options):
-            rect = pygame.Rect(box_left, start_y + i * item_h, 500, 45)
-            is_sel = (self.selected_setting_idx == i)
-            bg_col = (40, 50, 85) if is_sel else (20, 25, 45)
-            border_col = COLOR_GOLD if is_sel else COLOR_GRID
+    def _end_stats_lines(self):
+        lines = [f"{self.t('SCORE')}: {self.score}   |   {self.t('HIGH')}: {self.high_score:06d}"]
+        if self.new_record and self.score > 0:
+            lines.append(self.t("NEW_RECORD"))
+        lines.append(self.t("STAT_BRICKS").format(n=self.stats["bricks"]))
+        lines.append(self.t("STAT_POWERUPS").format(n=self.stats["powerups"]))
+        lines.append(self.t("STAT_MAX_COMBO").format(n=self.max_combo))
+        return lines
 
-            pygame.draw.rect(self.screen, bg_col, rect, border_radius=8)
-            pygame.draw.rect(self.screen, border_col, rect, width=2 if is_sel else 1, border_radius=8)
+    def _draw_banner(self, title, color, extra_lines=None, buttons=None):
+        self.screen.blit(self.overlay, (0, 0))
+        panel = pygame.Rect(SCREEN_WIDTH // 2 - 320, 200, 640, 380)
+        ui.draw_panel(self.screen, panel, body=PANEL_COLOR, border=color, radius=16, border_w=2)
 
-            txt_lbl = self.font_body.render(label, True, COLOR_WHITE)
-            txt_val = self.font_body.render(f"<  {val_str}  >", True, COLOR_CYAN if is_sel else COLOR_YELLOW)
+        ui.draw_text(self.screen, title, SCREEN_WIDTH // 2, panel.y + 64, size=40, bold=True, color=color)
+        pygame.draw.rect(self.screen, color, (SCREEN_WIDTH // 2 - 70, panel.y + 96, 140, 3), border_radius=1)
 
-            self.screen.blit(txt_lbl, (rect.x + 20, rect.centery - 10))
-            self.screen.blit(txt_val, (rect.right - txt_val.get_width() - 20, rect.centery - 10))
+        y = panel.y + 136
+        for i, line in enumerate(extra_lines or []):
+            if line == self.t("NEW_RECORD"):
+                ui.draw_text(self.screen, line, SCREEN_WIDTH // 2, y + i * 28, size=19, bold=True, color=ACCENT_GOLD)
+            else:
+                ui.draw_text(self.screen, line, SCREEN_WIDTH // 2, y + i * 28, size=16,
+                             color=TEXT_PRIMARY if i == 0 else TEXT_MUTED)
 
-        # Save & Back button
-        back_rect = pygame.Rect(SCREEN_WIDTH // 2 - 130, 500, 260, 48)
-        is_back_sel = (self.selected_setting_idx == 4)
-        bg_col = (0, 180, 100) if is_back_sel else (0, 120, 60)
-        pygame.draw.rect(self.screen, bg_col, back_rect, border_radius=8)
-        pygame.draw.rect(self.screen, COLOR_GREEN, back_rect, width=2, border_radius=8)
+        if buttons:
+            mouse_pos = pygame.mouse.get_pos()
+            for i, btn in enumerate(buttons):
+                btn.draw(self.screen, mouse_pos, selected=(i == self.end_idx))
+        else:
+            if self.state_frames > 25 or (self.state_frames // 30) % 2 == 0:
+                ui.draw_text(self.screen, self.t("CONTINUE"), SCREEN_WIDTH // 2, panel.bottom - 40,
+                             size=15, color=ACCENT_TEAL)
 
-        txt_b = self.font_body.render(f"✔ {self.t('SAVE_BACK')}", True, COLOR_WHITE)
-        self.screen.blit(txt_b, txt_b.get_rect(center=back_rect.center))
+    def _draw_intro(self):
+        t = self.intro_timer
+        if t > 100:
+            alpha_k = (130 - t) / 30.0
+        elif t < 30:
+            alpha_k = t / 30.0
+        else:
+            alpha_k = 1.0
+        alpha_k = max(0.0, min(1.0, alpha_k))
 
-    def _draw_pause_overlay(self):
-        """Render Pause overlay."""
-        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-        overlay.fill((10, 12, 24, 180))
-        self.screen.blit(overlay, (0, 0))
+        panel = pygame.Rect(SCREEN_WIDTH // 2 - 260, 310, 520, 110)
+        body = ui.color_mix(BG_TOP, PANEL_COLOR, alpha_k)
+        border = ui.color_mix(BG_TOP, ACCENT_AMBER, alpha_k)
+        pygame.draw.rect(self.screen, body, panel, border_radius=12)
+        pygame.draw.rect(self.screen, border, panel, width=2, border_radius=12)
 
-        title = self.font_title.render(self.t("PAUSED"), True, COLOR_YELLOW)
-        self.screen.blit(title, title.get_rect(center=(SCREEN_WIDTH // 2, 240)))
-
-        txt1 = self.font_body.render(self.t("RESUME"), True, COLOR_WHITE)
-        txt2 = self.font_body.render(self.t("RESTART"), True, COLOR_WHITE)
-        txt3 = self.font_body.render(self.t("TOGGLE_CTRL"), True, COLOR_CYAN)
-        txt4 = self.font_body.render(self.t("QUIT_MENU"), True, COLOR_RED)
-
-        self.screen.blit(txt1, txt1.get_rect(center=(SCREEN_WIDTH // 2, 340)))
-        self.screen.blit(txt2, txt2.get_rect(center=(SCREEN_WIDTH // 2, 385)))
-        self.screen.blit(txt3, txt3.get_rect(center=(SCREEN_WIDTH // 2, 430)))
-        self.screen.blit(txt4, txt4.get_rect(center=(SCREEN_WIDTH // 2, 475)))
-
-    def _draw_banner_overlay(self, title_text, sub_text, color):
-        """Render banner window for Game Over / Victory / Level Clear."""
-        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-        overlay.fill((10, 12, 24, 210))
-        self.screen.blit(overlay, (0, 0))
-
-        box = pygame.Rect(SCREEN_WIDTH // 2 - 300, SCREEN_HEIGHT // 2 - 140, 600, 280)
-        pygame.draw.rect(self.screen, (20, 25, 45), box, border_radius=16)
-        pygame.draw.rect(self.screen, color, box, width=3, border_radius=16)
-
-        t_surf = self.font_title.render(title_text, True, color)
-        s_surf = self.font_body.render(sub_text, True, COLOR_WHITE)
-
-        self.screen.blit(t_surf, t_surf.get_rect(center=(box.centerx, box.y + 70)))
-        self.screen.blit(s_surf, s_surf.get_rect(center=(box.centerx, box.y + 140)))
-
-        stats_txt = self.font_hud.render(f"{self.t('SCORE')}: {self.score}   |   {self.t('COMBO')} MAX: x{self.max_combo}", True, COLOR_CYAN)
-        self.screen.blit(stats_txt, stats_txt.get_rect(center=(box.centerx, box.y + 190)))
-
-        prompt = self.font_body.render(self.t("CONTINUE"), True, COLOR_YELLOW)
-        self.screen.blit(prompt, prompt.get_rect(center=(box.centerx, box.y + 235)))
+        title_col = ui.color_mix(BG_TOP, TEXT_PRIMARY, alpha_k)
+        name_col = ui.color_mix(BG_TOP, TEXT_MUTED, alpha_k)
+        num_col = ui.color_mix(BG_TOP, ACCENT_AMBER, alpha_k)
+        ui.draw_text(self.screen, f"{self.t('LEVEL')} {self.level}", SCREEN_WIDTH // 2, panel.y + 36,
+                     size=26, bold=True, color=num_col)
+        ui.draw_text(self.screen, self.level_name(self.level), SCREEN_WIDTH // 2, panel.y + 74,
+                     size=19, bold=True, color=title_col)

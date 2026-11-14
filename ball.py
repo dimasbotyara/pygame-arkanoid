@@ -1,175 +1,256 @@
 """
-Ball Physics Engine with Curved Reflection, Velocity Caps & Multi-ball Support
+Ball Physics Engine for Arkanoid Deluxe.
+Handles movement, wall/paddle/brick collisions with anti-stuck guarantees:
+the ball can never fly near-horizontally, and is always pushed out of geometry.
 """
 import math
 import random
 import pygame
-from settings import *
+from settings import (
+    BALL_RADIUS, BALL_BASE_SPEED, BALL_MAX_SPEED,
+    PLAY_LEFT, PLAY_RIGHT, PLAY_TOP, SCREEN_WIDTH, SCREEN_HEIGHT,
+    HUD_HEIGHT, PADDLE_Y,
+)
+
+# Pre-rendered ball sprites: key -> (radius, style) style in {"normal", "fire"}
+_ball_sprites = {}
+_trail_sprite = None
+
+
+def _get_ball_sprite(radius, style):
+    key = (radius, style)
+    sprite = _ball_sprites.get(key)
+    if sprite is None:
+        size = radius * 2 + 4
+        sprite = pygame.Surface((size, size), pygame.SRCALPHA)
+        cx = cy = size // 2
+        if style == "fire":
+            core = (235, 150, 70)
+            rim = (190, 90, 55)
+        else:
+            core = (240, 238, 230)
+            rim = (150, 152, 168)
+        # soft rim shading
+        pygame.draw.circle(sprite, (*rim, 200), (cx, cy), radius)
+        pygame.draw.circle(sprite, (*core, 255), (cx - 1, cy - 1), max(1, radius - 2))
+        # tiny highlight
+        pygame.draw.circle(sprite, (255, 255, 255, 220), (cx - radius // 3, cy - radius // 3), max(1, radius // 3))
+        _ball_sprites[key] = sprite
+    return sprite
+
+
+def _get_trail_sprite():
+    global _trail_sprite
+    if _trail_sprite is None:
+        size = 16
+        _trail_sprite = pygame.Surface((size, size), pygame.SRCALPHA)
+        for r, a in ((7, 26), (5, 40), (3, 60)):
+            pygame.draw.circle(_trail_sprite, (235, 235, 235, a), (size // 2, size // 2), r)
+    return _trail_sprite
+
 
 class Ball:
-    def __init__(self, x=SCREEN_WIDTH/2, y=PADDLE_Y - 20, radius=BALL_RADIUS):
+    def __init__(self, x=SCREEN_WIDTH / 2, y=None, radius=BALL_RADIUS):
         self.x = float(x)
-        self.y = float(y)
+        self.y = float(y if y is not None else PADDLE_Y - 24)
         self.radius = radius
         self.speed = BALL_BASE_SPEED
         self.vx = 0.0
         self.vy = -self.speed
-        
-        # State flags
+
+        # State
         self.is_stuck = True
         self.stuck_offset_x = 0.0
+        self.stuck_frames = 0
         self.is_fireball = False
         self.fireball_timer = 0
-        self.color = COLOR_CYAN
-        
+
         # Visual trail history
         self.trail = []
 
-    def launch(self, speed_mult=1.0):
-        """Launch stuck ball upwards with optional speed multiplier."""
-        if self.is_stuck:
-            self.is_stuck = False
-            # Initial random slant (-30 to +30 deg)
-            angle = random.uniform(-math.pi / 6, math.pi / 6)
-            self.speed = BALL_BASE_SPEED * speed_mult
-            self.vx = self.speed * math.sin(angle)
-            self.vy = -self.speed * math.cos(angle)
-
-    def set_fireball(self, duration=POWERUP_DURATION):
+    # ------------------------------------------------------------------
+    # Powerup state
+    # ------------------------------------------------------------------
+    def set_fireball(self, duration=540):
         self.is_fireball = True
         self.fireball_timer = duration
 
+    @property
+    def color_key(self):
+        return "fire" if self.is_fireball else "normal"
+
+    # ------------------------------------------------------------------
+    # Launching
+    # ------------------------------------------------------------------
+    def launch(self, speed_mult=1.0):
+        """Launch the stuck ball. Direction depends on where it sits on the paddle."""
+        if not self.is_stuck:
+            return
+        self.is_stuck = False
+        self.stuck_frames = 0
+        self.speed = min(BALL_MAX_SPEED, self.speed * speed_mult)
+        # Aim from position on the paddle: centered -> straight up, edges -> tilted
+        offset_norm = max(-1.0, min(1.0, self.stuck_offset_x / 60.0))
+        angle = offset_norm * 0.45 + random.uniform(-0.05, 0.05)   # ~±26°
+        self.vx = self.speed * math.sin(angle)
+        self.vy = -self.speed * math.cos(angle)
+        self._enforce_min_angles()
+
+    def _enforce_min_angles(self):
+        """Guarantee the trajectory keeps meaningful vertical & horizontal parts."""
+        mag = math.hypot(self.vx, self.vy) or 1.0
+        nx, ny = self.vx / mag, self.vy / mag
+        # floor on |vy|
+        if abs(ny) < 0.25:
+            ny = 0.25 * (1 if ny >= 0 else -1)
+            nx = math.copysign(math.sqrt(max(0.0, 1.0 - ny * ny)), nx or 1.0)
+        # cap on |vx|
+        if abs(nx) > 0.94:
+            nx = 0.94 * (1 if nx >= 0 else -1)
+            ny = math.copysign(math.sqrt(max(0.0, 1.0 - nx * nx)), ny or -1.0)
+        self.vx = nx * self.speed
+        self.vy = ny * self.speed
+
+    def launch_up(self, spread_angle=0.0):
+        """For multi-ball clones: launch from mid-flight in a spread direction."""
+        self.is_stuck = False
+        self.stuck_frames = 0
+        base = math.atan2(self.vx, -self.vy) if (self.vx or self.vy) else 0.0
+        angle = base + spread_angle
+        self.vx = self.speed * math.sin(angle)
+        self.vy = -self.speed * math.cos(angle)
+        self._enforce_min_angles()
+
+    # ------------------------------------------------------------------
+    # Update
+    # ------------------------------------------------------------------
     def update(self, paddle=None, particle_manager=None):
-        """Update position, trail particles, and stuck state."""
-        # 1. Update powerup timers
+        """Move the ball, handle walls. Returns 'ok' | 'left' | 'right' | 'top' | 'lost'."""
+        # Fireball timer
         if self.is_fireball:
             self.fireball_timer -= 1
             if self.fireball_timer <= 0:
                 self.is_fireball = False
 
-        self.color = COLOR_ORANGE if self.is_fireball else COLOR_CYAN
-
-        # 2. If stuck to paddle
+        # Stuck to paddle
         if self.is_stuck:
+            self.stuck_frames += 1
             if paddle:
+                self.stuck_offset_x = max(-paddle.rect.width / 2 + self.radius + 2,
+                                          min(paddle.rect.width / 2 - self.radius - 2, self.stuck_offset_x))
                 self.x = paddle.rect.centerx + self.stuck_offset_x
                 self.y = paddle.rect.top - self.radius - 2
-            return True
+            return "ok"
 
-        # 3. Save trail history
+        # Trail history
         self.trail.append((self.x, self.y))
-        if len(self.trail) > 8:
+        if len(self.trail) > 7:
             self.trail.pop(0)
 
-        # 4. Add particle energy trail
-        if particle_manager and random.random() < 0.7:
-            particle_manager.create_ball_trail(
-                self.x, self.y,
-                self.color if not self.is_fireball else (255, random.randint(100, 200), 0),
-                size=self.radius
-            )
+        # Subtle trail particles
+        if particle_manager and random.random() < 0.45:
+            if self.is_fireball:
+                particle_manager.create_ember(self.x, self.y)
+            else:
+                particle_manager.create_ball_trail(self.x, self.y, (200, 205, 215), size=self.radius)
 
-        # 5. Move ball according to velocity vector
+        # Move
         self.x += self.vx
         self.y += self.vy
 
-        # 6. Wall collisions
+        status = "ok"
+
         # Left wall
-        if self.x - self.radius < 15:
-            self.x = 15 + self.radius
+        if self.x - self.radius < PLAY_LEFT:
+            self.x = PLAY_LEFT + self.radius
             self.vx = abs(self.vx)
+            status = "left"
             if particle_manager:
-                particle_manager.create_sparks(15, self.y, COLOR_WHITE, count=6)
-            return "wall_hit"
-
+                particle_manager.create_sparks(PLAY_LEFT, self.y, (200, 205, 215), count=5)
         # Right wall
-        elif self.x + self.radius > SCREEN_WIDTH - 15:
-            self.x = SCREEN_WIDTH - 15 - self.radius
+        elif self.x + self.radius > PLAY_RIGHT:
+            self.x = PLAY_RIGHT - self.radius
             self.vx = -abs(self.vx)
+            status = "right"
             if particle_manager:
-                particle_manager.create_sparks(SCREEN_WIDTH - 15, self.y, COLOR_WHITE, count=6)
-            return "wall_hit"
-
+                particle_manager.create_sparks(PLAY_RIGHT, self.y, (200, 205, 215), count=5)
         # Top wall
-        if self.y - self.radius < 40:
-            self.y = 40 + self.radius
+        if self.y - self.radius < PLAY_TOP:
+            self.y = PLAY_TOP + self.radius
             self.vy = abs(self.vy)
+            status = "top"
             if particle_manager:
-                particle_manager.create_sparks(self.x, 40, COLOR_WHITE, count=6)
-            return "wall_hit"
+                particle_manager.create_sparks(self.x, PLAY_TOP, (200, 205, 215), count=5)
 
-        # Bottom boundary check (ball lost)
-        if self.y - self.radius > SCREEN_HEIGHT + 20:
+        # Anti-stuck: enforce trajectory bounds every frame
+        self._enforce_min_angles()
+
+        # Ball fully below the screen
+        if self.y - self.radius > SCREEN_HEIGHT + 30:
             return "lost"
 
-        return "ok"
+        return status
 
+    # ------------------------------------------------------------------
+    # Collisions
+    # ------------------------------------------------------------------
     def check_paddle_collision(self, paddle, sound_manager=None, particle_manager=None):
-        """Check collision with paddle and calculate deflection physics."""
+        """Circle vs paddle rect. Deflects by hit position; magnet sticks the ball."""
         if self.is_stuck or self.vy <= 0:
             return False
 
-        # Ball circle vs Paddle rect
-        ball_rect = pygame.Rect(self.x - self.radius, self.y - self.radius, self.radius * 2, self.radius * 2)
-        if ball_rect.colliderect(paddle.rect):
-            # Magnet check: stick ball if magnet powerup active
-            if paddle.powerups["MAGNET"] > 0:
-                self.is_stuck = True
-                self.stuck_offset_x = self.x - paddle.rect.centerx
-                if sound_manager:
-                    sound_manager.play('paddle_hit')
-                return True
+        # Closest point on paddle rect to ball center (proper circle-rect test)
+        closest_x = max(paddle.rect.left, min(self.x, paddle.rect.right))
+        closest_y = max(paddle.rect.top, min(self.y, paddle.rect.bottom))
+        dx = self.x - closest_x
+        dy = self.y - closest_y
+        if dx * dx + dy * dy > self.radius * self.radius:
+            return False
 
-            # Calculate hit point normalized between -1.0 and +1.0
-            relative_intersect_x = (self.x - paddle.rect.centerx) / (paddle.rect.width / 2.0)
-            relative_intersect_x = max(-1.0, min(1.0, relative_intersect_x))
-
-            # Bounce angle: max 65 degrees from vertical
-            max_bounce_angle = math.radians(62)
-            bounce_angle = relative_intersect_x * max_bounce_angle
-
-            # Maintain or increment current speed slightly
-            self.speed = min(BALL_MAX_SPEED, self.speed + 0.1)
-
-            # Recalculate velocity vector with curve tilt & paddle momentum transfer
-            self.vx = self.speed * math.sin(bounce_angle) + paddle.vx * 0.2
-            self.vy = -self.speed * math.cos(bounce_angle)
-
-            # Prevent overly horizontal trajectories
-            if abs(self.vy) < BALL_MIN_Y_SPEED:
-                self.vy = -BALL_MIN_Y_SPEED
-                # Normalize total velocity back to self.speed
-                cur_mag = math.hypot(self.vx, self.vy)
-                if cur_mag > 0:
-                    self.vx = (self.vx / cur_mag) * self.speed
-                    self.vy = (self.vy / cur_mag) * self.speed
-
-            # Reposition above paddle to avoid multi-collision glitch
-            self.y = paddle.rect.top - self.radius - 1
-
+        # Magnet: catch the ball
+        if paddle.has_powerup("MAGNET"):
+            self.is_stuck = True
+            self.stuck_frames = 0
+            self.stuck_offset_x = max(-paddle.rect.width / 2 + self.radius + 2,
+                                      min(paddle.rect.width / 2 - self.radius - 2,
+                                          self.x - paddle.rect.centerx))
+            self.y = paddle.rect.top - self.radius - 2
             if sound_manager:
                 sound_manager.play('paddle_hit')
-            if particle_manager:
-                particle_manager.create_sparks(self.x, self.y, COLOR_CYAN, count=10)
-
             return True
 
-        return False
+        # Deflect by hit offset (-1 .. +1)
+        relative = (self.x - paddle.rect.centerx) / (paddle.rect.width / 2.0)
+        relative = max(-1.0, min(1.0, relative))
+        max_bounce = math.radians(62)
+        angle = relative * max_bounce
+
+        self.speed = min(BALL_MAX_SPEED, self.speed + 0.08)
+        self.vx = self.speed * math.sin(angle) + paddle.vx * 0.15
+        self.vy = -self.speed * math.cos(angle)
+        self._enforce_min_angles()
+
+        # Place above paddle to avoid double hits
+        self.y = paddle.rect.top - self.radius - 1
+
+        if sound_manager:
+            sound_manager.play('paddle_hit')
+        if particle_manager:
+            particle_manager.create_sparks(self.x, self.y + 6, (210, 214, 224), count=8)
+
+        return True
 
     def check_brick_collision(self, brick):
-        """Circle vs AABB Brick collision with exact surface normal detection."""
-        if not brick.rect.colliderect(
-            pygame.Rect(self.x - self.radius, self.y - self.radius, self.radius * 2, self.radius * 2)
-        ):
-            return None  # No collision
+        """Circle vs AABB brick. Resolves position and reflects velocity.
+        Returns None | 'hit' | 'bounce'."""
+        ball_rect = pygame.Rect(int(self.x - self.radius), int(self.y - self.radius),
+                                self.radius * 2, self.radius * 2)
+        if not brick.rect.colliderect(ball_rect):
+            return None
 
-        # Fireball penetrates standard bricks without bouncing back
+        # Fireball burns through everything breakable without bouncing
         if self.is_fireball and not brick.is_unbreakable:
             return "hit"
-
-        # Determine hit side by checking overlap on X and Y axes
-        prev_x = self.x - self.vx
-        prev_y = self.y - self.vy
 
         overlap_left = (self.x + self.radius) - brick.rect.left
         overlap_right = brick.rect.right - (self.x - self.radius)
@@ -187,32 +268,73 @@ class Ball:
         elif min_overlap == overlap_left:
             self.x = brick.rect.left - self.radius
             self.vx = -abs(self.vx)
-        elif min_overlap == overlap_right:
+        else:
             self.x = brick.rect.right + self.radius
             self.vx = abs(self.vx)
 
-        return "hit"
+        self._enforce_min_angles()
+        return "bounce" if brick.is_unbreakable else "hit"
 
+    def push_out_of(self, brick):
+        """Safety: if the ball center ended up inside a brick (teleport / moving brick),
+        push it out along the smallest penetration axis without changing velocity."""
+        if not brick.rect.collidepoint(int(self.x), int(self.y)):
+            return False
+        overlap_left = (self.x + self.radius) - brick.rect.left
+        overlap_right = brick.rect.right - (self.x - self.radius)
+        overlap_top = (self.y + self.radius) - brick.rect.top
+        overlap_bottom = brick.rect.bottom - (self.y - self.radius)
+        m = min(overlap_left, overlap_right, overlap_top, overlap_bottom)
+        if m == overlap_top:
+            self.y = brick.rect.top - self.radius
+        elif m == overlap_bottom:
+            self.y = brick.rect.bottom + self.radius
+        elif m == overlap_left:
+            self.x = brick.rect.left - self.radius
+        else:
+            self.x = brick.rect.right + self.radius
+        return True
+
+    # ------------------------------------------------------------------
     def draw(self, surface, offset_x=0, offset_y=0):
-        """Render glowing ball and motion tail."""
         draw_x = int(self.x + offset_x)
         draw_y = int(self.y + offset_y)
 
-        # Draw motion trail
+        # Fading trail via one cached soft sprite with per-blit alpha
+        trail = _get_trail_sprite()
+        n = len(self.trail)
         for i, (tx, ty) in enumerate(self.trail):
-            alpha = int(255 * (i + 1) / (len(self.trail) + 1) * 0.4)
-            tr_size = max(2, int(self.radius * (i + 1) / len(self.trail)))
-            trail_surf = pygame.Surface((tr_size * 2, tr_size * 2), pygame.SRCALPHA)
-            pygame.draw.circle(trail_surf, (*self.color, alpha), (tr_size, tr_size), tr_size)
-            surface.blit(trail_surf, (int(tx + offset_x) - tr_size, int(ty + offset_y) - tr_size))
+            trail.set_alpha(int(30 + 50 * (i + 1) / max(1, n)))
+            surface.blit(trail, (int(tx + offset_x) - 8, int(ty + offset_y) - 8))
 
-        # Outer bloom glow
-        glow_size = self.radius + 6
-        glow_surf = pygame.Surface((glow_size * 2, glow_size * 2), pygame.SRCALPHA)
-        pygame.draw.circle(glow_surf, (*self.color, 80), (glow_size, glow_size), glow_size)
-        surface.blit(glow_surf, (draw_x - glow_size, draw_y - glow_size))
+        sprite = _get_ball_sprite(self.radius, self.color_key)
 
-        # Solid Core
-        pygame.draw.circle(surface, self.color, (draw_x, draw_y), self.radius)
-        # Inner white shine highlight
-        pygame.draw.circle(surface, COLOR_WHITE, (draw_x - 2, draw_y - 2), max(2, self.radius // 3))
+        # Fireball nearing its end: blink
+        if self.is_fireball and self.fireball_timer < 90 and (self.fireball_timer // 6) % 2 == 0:
+            sprite.set_alpha(150)
+            surface.blit(sprite, (draw_x - sprite.get_width() // 2, draw_y - sprite.get_height() // 2))
+            sprite.set_alpha(255)
+        else:
+            surface.blit(sprite, (draw_x - sprite.get_width() // 2, draw_y - sprite.get_height() // 2))
+
+    def draw_aim_guide(self, surface, paddle):
+        """Dotted launch preview while the ball is stuck (subtle, alpha-free)."""
+        if not self.is_stuck:
+            return
+        offset_norm = max(-1.0, min(1.0, self.stuck_offset_x / 60.0))
+        angle = offset_norm * 0.45
+        dx = math.sin(angle)
+        dy = -math.cos(angle)
+        for i in range(1, 11):
+            px = self.x + dx * i * 16
+            py = self.y + dy * i * 16
+            if py < PLAY_TOP:
+                break
+            t = i / 10.0
+            col = (
+                int(236 + (60 - 236) * t),
+                int(239 + (66 - 239) * t),
+                int(246 + (84 - 246) * t),
+            )
+            r = max(1, 3 - i // 4)
+            pygame.draw.circle(surface, col, (int(px), int(py)), r)
