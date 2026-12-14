@@ -74,12 +74,17 @@ python main.py
 For development and tests, install `requirements-dev.txt` and run
 `python -m pytest`. On Windows you can also use `run.bat` / `run.ps1`.
 
-## 📦 Releases
+## 📦 Releases and standalone builds
 
-Every pushed `v*` Git tag (for example, `v1.0.0`) runs the test suite first,
-then publishes a GitHub Release with a versioned source ZIP. The ZIP includes
-the Python sources, dependency list, launchers, bundled DejaVu fonts, and their
-license. CI also runs on pull requests and pushes to `main`.
+Every pushed `v*` Git tag (for example, `v1.0.1`) runs the test suite and
+builds standalone PyInstaller executables for Linux, Windows, and macOS. The
+GitHub Release includes those platform builds and a versioned source ZIP with
+the Python sources, dependency lists, launchers, bundled DejaVu fonts, and
+their license. CI also runs on pull requests and pushes to `main`.
+
+To build locally, install `requirements-build.txt` and run
+`pyinstaller --clean --noconfirm ArkanoidDeluxe.spec`. The standalone app is
+written to `dist/`.
 
 ## 🎮 Controls
 

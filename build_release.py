@@ -18,6 +18,8 @@ def build_archive(version, output_dir=ROOT / "dist"):
         ROOT / "LICENSE",
         ROOT / "requirements.txt",
         ROOT / "requirements-dev.txt",
+        ROOT / "requirements-build.txt",
+        ROOT / "ArkanoidDeluxe.spec",
         ROOT / "run.sh",
         ROOT / "run.bat",
         ROOT / "run.ps1",

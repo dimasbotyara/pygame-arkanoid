@@ -13,6 +13,16 @@ def test_resources_resolve_from_project_not_working_directory():
     assert font.is_file()
 
 
+def test_resources_resolve_from_pyinstaller_bundle(monkeypatch, tmp_path):
+    bundle_root = tmp_path / "_MEIPASS"
+    bundled_font = bundle_root / "fonts" / "DejaVuSans.ttf"
+    bundled_font.parent.mkdir(parents=True)
+    bundled_font.touch()
+    monkeypatch.setattr("paths.sys._MEIPASS", str(bundle_root), raising=False)
+
+    assert resource_path("fonts", "DejaVuSans.ttf") == bundled_font
+
+
 def test_handcrafted_levels_and_procedural_levels_have_bricks():
     pygame.init()
     try:
@@ -33,6 +43,8 @@ def test_release_archive_contains_app_and_bundled_assets(tmp_path):
     assert prefix + "main.py" in names
     assert prefix + "paths.py" in names
     assert prefix + "requirements.txt" in names
+    assert prefix + "requirements-build.txt" in names
+    assert prefix + "ArkanoidDeluxe.spec" in names
     assert prefix + "fonts/DejaVuSans.ttf" in names
     assert prefix + "fonts/DejaVuSans-Bold.ttf" in names
     assert prefix + "fonts/LICENSE-DejaVu.txt" in names
