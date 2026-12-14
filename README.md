@@ -58,18 +58,28 @@ Wide paddle, laser guns, multi-ball, fireball, sticky magnet, energy shield
 
 ### 💾 Persistent Settings
 Language (EN/RU), control mode, sound FX, music, volume, particle quality,
-screen shake, high score — stored in `config.json` and validated on load.
+screen shake, high score — validated on load and saved in the OS user config
+folder (for example, `~/.config/Arkanoid Deluxe/` on Linux, `%APPDATA%` on
+Windows, or `~/Library/Application Support/` on macOS).
 
 ---
 
 ## 🚀 Running
 
 ```bash
-pip install pygame
+python -m pip install -r requirements.txt
 python main.py
 ```
 
-On Windows you can also use `run.bat` / `run.ps1`.
+For development and tests, install `requirements-dev.txt` and run
+`python -m pytest`. On Windows you can also use `run.bat` / `run.ps1`.
+
+## 📦 Releases
+
+Every pushed `v*` Git tag (for example, `v1.0.0`) runs the test suite first,
+then publishes a GitHub Release with a versioned source ZIP. The ZIP includes
+the Python sources, dependency list, launchers, bundled DejaVu fonts, and their
+license. CI also runs on pull requests and pushes to `main`.
 
 ## 🎮 Controls
 
@@ -95,8 +105,10 @@ powerup.py         capsules, vector icons, drop weighting
 particles.py       particles, floating text, screen shake
 sound_effects.py   procedural SFX & ambient music
 config.py          persistent settings + EN/RU localization
+paths.py           resource lookup + OS config folder selection
 ui.py              cached text, panels, buttons
 settings.py        palette, layout & tuning constants
+requirements.txt   runtime dependencies
 fonts/             bundled DejaVu Sans (+ license) — game looks
                    identical everywhere; falls back to system fonts
                    if the folder is missing

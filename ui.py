@@ -6,9 +6,8 @@ Fonts are bundled locally (fonts/DejaVuSans*.ttf) so the game looks identical
 on every machine and never depends on system fonts. If the bundled files are
 missing (e.g. a partial clone), it falls back to the system font stack.
 """
-import os
-
 import pygame
+from paths import resource_path
 from settings import (
     PANEL_COLOR, PANEL_LIGHT, PANEL_DARK, EDGE_DARK, TEXT_PRIMARY,
     TEXT_MUTED, SHADOW_ALPHA, FONT_STACK, SCREEN_WIDTH, BG_TOP, ACCENT_AMBER,
@@ -20,10 +19,9 @@ from settings import (
 _font_cache = {}
 _text_cache = {}
 
-_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 _LOCAL_FONTS = {
-    False: os.path.join(_BASE_DIR, "fonts", "DejaVuSans.ttf"),
-    True: os.path.join(_BASE_DIR, "fonts", "DejaVuSans-Bold.ttf"),
+    False: str(resource_path("fonts", "DejaVuSans.ttf")),
+    True: str(resource_path("fonts", "DejaVuSans-Bold.ttf")),
 }
 
 

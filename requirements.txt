@@ -1,0 +1,2 @@
+# Runtime dependency (imported as pygame)
+pygame-ce>=2.5.0
