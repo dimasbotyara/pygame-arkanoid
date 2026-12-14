@@ -183,6 +183,11 @@ class LevelManager:
             for r in range(rows):
                 row = []
                 for c in range(BRICK_COLS):
+                    # Reserve the cell immediately to the right of a mover so
+                    # its clearance is known before that neighboring cell is built.
+                    if row and row[-1] == "moving":
+                        row.append(None)
+                        continue
                     if random.random() > 0.84:
                         row.append(None)
                         continue
@@ -223,8 +228,8 @@ class LevelManager:
 
     @staticmethod
     def _mover_spot_ok(row, grid, r, c):
-        """A mover needs one free cell on each side. Movers in different rows
-        can never meet (they travel horizontally), so same-row check suffices."""
+        """A mover needs one free cell on each side. The generation loop
+        reserves the cell to the right; this checks the already-built left cell."""
         if c < 1 or c >= BRICK_COLS - 1:
             return False
-        return row[c - 1] is None and row[c + 1] is None
+        return row[c - 1] is None

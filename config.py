@@ -1,11 +1,13 @@
 """
 Persistent Configuration and Localization Manager for Arkanoid Deluxe.
-Saves and loads user preferences to 'config.json' in the project directory.
+User preferences are stored in the operating system's per-user config folder.
 """
-import os
 import json
+from pathlib import Path
 
-CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+from paths import get_config_file
+
+CONFIG_FILE = get_config_file()
 
 DEFAULT_CONFIG = {
     "language": "en",           # "en" or "ru"
@@ -20,14 +22,15 @@ DEFAULT_CONFIG = {
 
 
 class ConfigManager:
-    def __init__(self):
+    def __init__(self, config_file=None):
+        self.config_file = Path(config_file) if config_file is not None else CONFIG_FILE
         self.data = dict(DEFAULT_CONFIG)
         self.load()
 
     def load(self):
-        if os.path.exists(CONFIG_FILE):
+        if self.config_file.exists():
             try:
-                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                with self.config_file.open("r", encoding="utf-8") as f:
                     saved = json.load(f)
                     self.data.update(saved)
             except Exception as e:
@@ -56,7 +59,8 @@ class ConfigManager:
 
     def save(self):
         try:
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            self.config_file.parent.mkdir(parents=True, exist_ok=True)
+            with self.config_file.open("w", encoding="utf-8") as f:
                 json.dump(self.data, f, indent=4, ensure_ascii=False)
         except Exception as e:
             print(f"[ConfigManager] Error saving config ({e}).")
