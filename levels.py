@@ -203,7 +203,10 @@ class LevelManager:
                         b_type = "moving"
                     else:
                         b_type = random.choice(types)
-                        if depth >= 2 and random.random() < min(0.3, 0.08 * depth) and b_type in types:
+                        # Deeper procedural levels upgrade some plain bricks to
+                        # tougher ones (never re-tag an already hard brick).
+                        if (depth >= 2 and b_type != "hard"
+                                and random.random() < min(0.3, 0.08 * depth)):
                             b_type = "hard"
                     row.append(b_type)
                 grid.append(row)

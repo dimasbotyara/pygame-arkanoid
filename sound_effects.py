@@ -233,8 +233,13 @@ class SoundManager:
             pass
 
     def start_music(self):
-        """Start looping ambient music if enabled & available."""
-        if not self.enabled or not self.music_enabled or self.music_sound is None:
+        """Start looping ambient music if enabled & available.
+
+        Music is an independent toggle: muting the sound effects must not stop
+        it (and ``enabled`` is also False in silent-fallback mode, where
+        ``music_sound`` is None anyway).
+        """
+        if not self.music_enabled or self.music_sound is None:
             return
         try:
             ch = pygame.mixer.Channel(self.MUSIC_CHANNEL)
