@@ -422,7 +422,12 @@ class Game:
             self.config.set("screen_shake", shake)
             self.particles.set_screen_shake(shake)
         elif idx == 7:
+            # Destructive action: only Enter / a click may wipe the record, never
+            # the "previous value" arrow keys players scroll the list with.
+            if direction != 0:
+                return
             self.high_score = 0
+            self.new_record = False
             self.config.set("high_score", 0)
             self.settings_feedback_timer = 90
         elif idx == 8:
@@ -590,6 +595,14 @@ class Game:
         return min(COMBO_MAX_MULT, 1 + self.combo // COMBO_DIVISOR)
 
     def _destroy_brick(self, brick, ball=None, chain=False):
+        # A single frame can reach the same brick several times: TNT blasts keep
+        # iterating snapshots that still contain bricks destroyed by an earlier
+        # blast of the same chain. Ignoring ghosts keeps score, stats and combo
+        # credited exactly once per brick and stops blast chains from recursing
+        # through bricks that no longer exist.
+        if brick not in self.bricks:
+            return
+
         fireball = bool(ball and ball.is_fireball and not brick.is_unbreakable)
         destroyed = brick.hit(damage=1, force_destroy=fireball)
 
@@ -599,15 +612,15 @@ class Game:
                                          (170, 176, 190), count=7)
             return
 
-        if brick in self.bricks:
-            self.bricks.remove(brick)
+        self.bricks.remove(brick)
         self.stats["bricks"] += 1
 
+        # Compare the combo tier before and after this brick so the "COMBO xN"
+        # announcement fires only when the multiplier actually goes up.
+        old_tier = self._combo_tier()
         self.combo += 1
-        old_tier = self._combo_tier() - 1
         new_tier = self._combo_tier()
-        if self.combo > self.max_combo:
-            self.max_combo = self.combo
+        self.max_combo = max(self.max_combo, self.combo)
         if new_tier > old_tier and new_tier > 1:
             self.sound.play('combo')
             self.particles.create_floating_text(
@@ -750,12 +763,14 @@ class Game:
         self.screen.blit(self.background, (0, 0))
         self._draw_dust()
         self._draw_walls(off_x, off_y)
-        self._draw_shield(off_x, off_y)
 
         in_game = self.state in (STATE_PLAYING, STATE_PAUSED, STATE_LEVEL_CLEAR,
                                  STATE_GAME_OVER, STATE_VICTORY)
 
         if in_game:
+            # Field-only furniture: the shield must not leak onto the menu after
+            # the player quits a run with an active shield.
+            self._draw_shield(off_x, off_y)
             for brick in self.bricks:
                 brick.draw(self.screen, off_x, off_y)
             for pu in self.powerups:
@@ -1077,10 +1092,9 @@ class Game:
         pygame.draw.rect(self.screen, body, panel, border_radius=12)
         pygame.draw.rect(self.screen, border, panel, width=2, border_radius=12)
 
-        title_col = ui.color_mix(BG_TOP, TEXT_PRIMARY, alpha_k)
-        name_col = ui.color_mix(BG_TOP, TEXT_MUTED, alpha_k)
         num_col = ui.color_mix(BG_TOP, ACCENT_AMBER, alpha_k)
+        name_col = ui.color_mix(BG_TOP, TEXT_PRIMARY, alpha_k)
         ui.draw_text(self.screen, f"{self.t('LEVEL')} {self.level}", SCREEN_WIDTH // 2, panel.y + 36,
                      size=26, bold=True, color=num_col)
         ui.draw_text(self.screen, self.level_name(self.level), SCREEN_WIDTH // 2, panel.y + 74,
-                     size=19, bold=True, color=title_col)
+                     size=19, bold=True, color=name_col)
